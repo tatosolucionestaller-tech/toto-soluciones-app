@@ -38,3 +38,46 @@ export function chileLocalToIso(value){
  if(localMs(t)!==target)throw Error('Hora inexistente por cambio de horario');
  return new Date(t).toISOString();
 }
+
+
+// Keep booking independent of diagnosis and the immutable quoted amounts.
+const appointmentRoles=new Set(['admin','manager','reception']);
+const bookableStatuses=new Set(['received','reviewing','appointment_proposed','confirmed']);
+export function canEditAppointment(role,status,flow){
+ return appointmentRoles.has(role)&&bookableStatuses.has(status)&&
+  !flow?.repair_order_id&&!flow?.appointment_id&&flow?.quote_status!=='rejected';
+}
+export function bookingPayload(start,end,station,now=Date.now()){
+ const id=Number(station);
+ if(!start||!end||!station||!Number.isInteger(id)||id<1||id>32767)
+  throw Error('Completa inicio, fin y un puesto válido.');
+ const a=chileLocalToIso(start),b=chileLocalToIso(end);
+ if(!validSlot(a,b)||new Date(a).getTime()<=now)
+  throw Error('El horario debe ser futuro, de lunes a viernes entre 08:30 y 17:00, hora de Chile.');
+ return {appointment_at:a,appointment_end:b,workstation_id:id};
+}
+// The existing database enforces RLS, active workstation, non-overlap and hours.
+// A fresh status check and optimistic row timestamp reject stale or closed workflows.
+export async function saveAppointmentOnly(db,{requestId,role,expectedUpdatedAt,payload}){
+ if(!requestId||!appointmentRoles.has(role))throw Error('Solo administración o recepción puede modificar la agenda.');
+ const [{data:req,error:reqError},{data:flow,error:flowError}]=await Promise.all([
+  db.from('service_requests').select('id,status').eq('id',requestId).maybeSingle(),
+  db.from('intake_workflow').select('request_id,quote_status,appointment_id,repair_order_id,updated_at').eq('request_id',requestId).maybeSingle()
+ ]);
+ if(reqError)throw reqError;
+ if(flowError)throw flowError;
+ if(!req||!canEditAppointment(role,req.status,flow))throw Error('Esta solicitud ya no admite una reserva o reprogramación desde esta agenda.');
+ if((flow?.updated_at??null)!==(expectedUpdatedAt??null))throw Error('La solicitud cambió. Vuelve a seleccionarla antes de reprogramar.');
+ const {appointment_at,appointment_end,workstation_id}=payload;
+ const schedule={appointment_at,appointment_end,workstation_id};
+ let query;
+ if(flow){
+  query=db.from('intake_workflow').update(schedule)
+   .eq('request_id',requestId).eq('updated_at',flow.updated_at)
+   .is('appointment_id',null).is('repair_order_id',null);
+ }else query=db.from('intake_workflow').insert({request_id:requestId,...schedule});
+ const {data,error}=await query.select('request_id,quote_status,appointment_id,repair_order_id,updated_at,appointment_at,appointment_end,workstation_id').maybeSingle();
+ if(error)throw error;
+ if(!data)throw Error('No se confirmó la reserva. Vuelve a seleccionar la solicitud y revisa el estado.');
+ return data;
+}
