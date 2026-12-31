@@ -7,6 +7,10 @@ const clean=(v)=>String(v??'').replace(/[\u0000-\u001f\u007f]/g,' ').replace(/[\
 const stamp=(date)=>new Intl.DateTimeFormat('es-CL',{timeZone:'America/Santiago',day:'2-digit',month:'2-digit',year:'numeric',hour:'2-digit',minute:'2-digit'}).format(date);
 const dateText=(iso)=>iso?new Intl.DateTimeFormat('es-CL',{timeZone:'America/Santiago',day:'2-digit',month:'2-digit',year:'numeric'}).format(new Date(iso)):'Por confirmar';
 const shortCode=(id)=>'TATO-'+String(id||'SIN-CODIGO').slice(0,8).toUpperCase();
+const assetLabels={auto:'Auto / vehículo',motorcycle:'Motocicleta',jet_ski:'Moto de agua',boat:'Lancha',sailboat:'Velero',generator:'Equipo electrógeno industrial',large_engine:'Motor de gran tamaño'};
+const roadAssets=new Set(['auto','motorcycle']);
+const hourAssets=new Set(['jet_ski','boat','sailboat','generator','large_engine']);
+const hasNumber=(v)=>v!=null&&String(v).trim()!==''&&Number.isFinite(Number(v))&&Number(v)>=0;
 const kindName={prediagnostico:'FICHA DE ATENCION',presupuesto:'PRESUPUESTO DE REPARACION',recepcion:'REGISTRO DE RECEPCION',entrega:'REGISTRO DE ENTREGA',comprobante:'COMPROBANTE INTERNO DE PAGO'};
 function clip(v,n=1700){return clean(v).slice(0,n);}
 export function crearDocumentoTato({tipo,solicitud={},trabajo={},urlAprobacion='',campos=[]}){
@@ -16,10 +20,10 @@ export function crearDocumentoTato({tipo,solicitud={},trabajo={},urlAprobacion='
  const doc=new jsPDF({orientation:'portrait',unit:'mm',format:'a4',compress:true});
  const L=18,R=192,WIDTH=R-L,H=297;
  const red=[196,29,39],navy=[19,31,43],gray=[92,106,118],line=[222,228,233];
- let y=57,page=1;
+ let y=57;
  const color=(rgb)=>doc.setTextColor(...rgb);
  const newPage=()=>{
-  doc.addPage();page++;y=25;
+  doc.addPage();y=25;
   doc.setFillColor(...navy);doc.rect(0,0,210,10,'F');
   color(navy);doc.setFont('helvetica','bold');doc.setFontSize(9);
   doc.text('TATO SOLUCIONES  /  '+clean(kindName[tipo]),L,18);
@@ -34,21 +38,24 @@ export function crearDocumentoTato({tipo,solicitud={},trabajo={},urlAprobacion='
   if(!value)return;
   y+=top;font(size,false,navy);
   const lines=doc.splitTextToSize(value,WIDTH);
-  for(const row of lines){need(gap);doc.text(row,L,y);y+=gap;}
+  for(const row of lines){need(gap);font(size,false,navy);doc.text(row,L,y);y+=gap;}
  };
  const section=(title)=>{
-  need(17);y+=6;doc.setFillColor(245,247,249);doc.roundedRect(L,y-5,WIDTH,9,1.2,1.2,'F');
+  need(23);y+=6;doc.setFillColor(245,247,249);doc.roundedRect(L,y-5,WIDTH,9,1.2,1.2,'F');
   font(10,true,red);doc.text(clean(title),L+3,y+1);y+=11;
  };
  const kv=(label,value)=>{
-  need(8);font(9,true,gray);doc.text(clean(label),L,y);
-  font(9,false,navy);
   const x=69;
+  font(9,false,navy);
   const parts=doc.splitTextToSize(clip(value,180)||'No informado',R-x);
-  for(let i=0;i<parts.length;i++){if(i)need(6);doc.text(parts[i],x,y);y+=6;}
-  y+=3;
+  need(parts.length*5.5+1.5);
+  font(9,true,gray);doc.text(clean(label),L,y);
+  font(9,false,navy);
+  for(const part of parts){doc.text(part,x,y);y+=5.5;}
+  y+=1.5;
  };
  const note=(v,urgent=false)=>{
+  font(9,false,urgent?[121,59,30]:[58,93,70]);
   const text=clip(v,1600),parts=doc.splitTextToSize(text,WIDTH-10);
   const height=Math.max(16,parts.length*4.5+9);
   need(height+5);doc.setFillColor(...(urgent?[255,242,235]:[241,247,243]));
@@ -58,11 +65,11 @@ export function crearDocumentoTato({tipo,solicitud={},trabajo={},urlAprobacion='
   let ay=y+2;for(const txt of parts){doc.text(txt,L+5,ay);ay+=4.5;}
   y+=height+6;
  };
- doc.setProperties({title:kindName[tipo]+' | '+shortCode(solicitud.id),subject:'Documento digital de atención vehicular',author:'Tato Soluciones',creator:'Tato Soluciones Control Center'});
+ doc.setProperties({title:kindName[tipo]+' | '+shortCode(solicitud.id),subject:'Documento digital de atención de taller',author:'Tato Soluciones',creator:'Tato Soluciones Control Center'});
  doc.setFillColor(...navy);doc.rect(0,0,210,46,'F');
  doc.setFillColor(...red);doc.rect(0,0,5,46,'F');
  font(14,true,[255,255,255]);doc.text('TATO SOLUCIONES',L,19);
- font(8,false,[215,227,231]);doc.text('Taller automotriz  |  Arica, Chile',L,27);
+ font(8,false,[215,227,231]);doc.text('Servicio técnico  |  Arica, Chile',L,27);
  font(14,true,[255,255,255]);doc.text(kindName[tipo],R,22,{align:'right'});
  font(9,false,[215,227,231]);doc.text('Documento digital - sin necesidad de impresora',R,30,{align:'right'});
  try{
@@ -84,10 +91,16 @@ export function crearDocumentoTato({tipo,solicitud={},trabajo={},urlAprobacion='
  kv('Cliente',solicitud.customer_name||'No indicado');
  kv('Contacto',solicitud.customer_phone||'No indicado');
  if(solicitud.customer_email)kv('Correo',solicitud.customer_email);
- kv('Vehículo',[solicitud.make,solicitud.model,solicitud.model_year].filter(Boolean).join(' ')||'Sin datos de modelo');
- kv('Patente',solicitud.plate||'No informada');
- if(solicitud.odometer_km!=null)kv('Kilometraje',Number(solicitud.odometer_km).toLocaleString('es-CL')+' km');
- if(solicitud.priority==='urgent')note('ATENCION: caso de prioridad urgente. No circular si presenta una falla que comprometa la seguridad, especialmente frenos, dirección o sobrecalentamiento.',true);
+ const assetType=solicitud.asset_type;
+ const road=roadAssets.has(assetType),equipment=hourAssets.has(assetType);
+ if(Object.hasOwn(assetLabels,assetType))kv('Tipo de equipo',assetLabels[assetType]);
+ kv(equipment?'Equipo':'Vehículo',[solicitud.make,solicitud.model,solicitud.model_year].filter(Boolean).join(' ')||'Sin datos de modelo');
+ if(!equipment||solicitud.plate)kv(equipment?'Matrícula / identificación':'Patente',solicitud.plate||'No informada');
+ if(solicitud.engine)kv('Motor',solicitud.engine);
+ if(solicitud.vin)kv(equipment?'Número de serie':'VIN / número de serie',solicitud.vin);
+ if(!equipment&&hasNumber(solicitud.odometer_km))kv('Kilometraje',Number(solicitud.odometer_km).toLocaleString('es-CL')+' km');
+ if(!road&&hasNumber(solicitud.equipment_hours))kv('Horas de uso',Number(solicitud.equipment_hours).toLocaleString('es-CL')+' h');
+ if(solicitud.priority==='urgent')note(equipment?'ATENCION: caso de prioridad urgente. No utilices el equipo si presenta una falla que comprometa la seguridad.':'ATENCION: caso de prioridad urgente. No circular si presenta una falla que comprometa la seguridad, especialmente frenos, dirección o sobrecalentamiento.',true);
  if(tipo==='prediagnostico'||tipo==='presupuesto'){
   section('MOTIVO DE CONSULTA');
   paragraph(solicitud.complaint||'Sin descripción de falla registrada.',10,5.3);
@@ -101,7 +114,8 @@ export function crearDocumentoTato({tipo,solicitud={},trabajo={},urlAprobacion='
   if(tipo==='presupuesto'){
    section('TRABAJOS OFRECIDOS');
    paragraph(trabajo.public_scope||'Debe detallarse el trabajo antes de ofrecer el presupuesto.',10,5.3);
-   section('DETALLE ECONOMICO');
+   // Conservar detalle y total juntos, incluso con una descripción larga.
+   need(urlAprobacion?94:65);section('DETALLE ECONOMICO');
    const entries=[['Mano de obra',trabajo.labor_clp],['Repuestos',trabajo.parts_clp],['Impuestos declarados',trabajo.tax_clp]];
    for(const [label,value] of entries){
     need(9);font(10,false,gray);doc.text(label,L+1,y);
@@ -127,13 +141,14 @@ export function crearDocumentoTato({tipo,solicitud={},trabajo={},urlAprobacion='
   else if(tipo==='comprobante')note('Comprobante interno de pago. Documento informativo emitido por el taller; NO es boleta, factura ni documento tributario del SII. Los cambios quedan reflejados en el historial.');
   else note('Registro informativo de entrega. La conformidad y documentación definitiva deberán confirmarse con el cliente.');
  }
- need(21);y+=8;doc.setDrawColor(...line);doc.line(L,y,R,y);y+=7;
- font(8,false,gray);doc.text('Tato Soluciones  |  Arica, Chile  |  Contacto mediante canales oficiales del taller',L,y);
- doc.text('ID interno: '+clip(solicitud.id||'Sin solicitud',80),L,y+5);
+ // Pie en zona reservada de cada página: nunca abrir una página solo para el cierre.
  const total=doc.getNumberOfPages();
  for(let i=1;i<=total;i++){
   doc.setPage(i);font(8,false,gray);
-  doc.setDrawColor(...line);doc.line(L,283,R,283);
+  doc.setDrawColor(...line);doc.line(L,273,R,273);
+  doc.text('Tato Soluciones  |  Arica, Chile  |  Contacto mediante canales oficiales del taller',L,277);
+  doc.text('ID interno: '+clip(solicitud.id||'Sin solicitud',80),L,281);
+  doc.line(L,283,R,283);
   doc.text('Documento generado desde Tato Soluciones - conservar para seguimiento.',L,289);
   doc.text('Página '+i+' de '+total,R,289,{align:'right'});
  }
