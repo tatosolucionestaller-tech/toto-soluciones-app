@@ -60,7 +60,7 @@ test('Industrial shortcut runs the actual form listener and switches km, hours a
   fields.set(id,f);return f;
  };
  const shortcuts=['generator','large_engine'].map(type=>({
-  dataset:{service:type,assetType:type},
+  dataset:{service:type==='generator'?'Mantención de equipos electrógenos':'Reparación y mantención de motores grandes',assetType:type},
   addEventListener(event,fn){listeners.set(type+':'+event,fn)}
  }));
  const document={getElementById:field,querySelectorAll(selector){return selector==='[data-service]'?shortcuts:[];}};
@@ -72,6 +72,7 @@ test('Industrial shortcut runs the actual form listener and switches km, hours a
  field('odometer_km').value='12345';
  listeners.get('generator:click')();
  assert.equal(field('asset_type').value,'generator');
+ assert.equal(field('service_type').value,'Mantención de equipos electrógenos');
  assert.equal(field('hours_field').hidden,false);
  assert.equal(field('equipment_hours').disabled,false);
  assert.equal(field('odometer_field').hidden,true);
@@ -81,6 +82,7 @@ test('Industrial shortcut runs the actual form listener and switches km, hours a
  assert.equal(field('details').open,true);
  listeners.get('large_engine:click')();
  assert.equal(field('asset_type').value,'large_engine');
+ assert.equal(field('service_type').value,'Reparación y mantención de motores grandes');
  assert.equal(field('hours_field').hidden,false);
  field('equipment_hours').value='123.4';
  field('asset_type').value='motorcycle';
@@ -90,6 +92,11 @@ test('Industrial shortcut runs the actual form listener and switches km, hours a
  assert.equal(field('equipment_hours').value,'');
  assert.equal(field('odometer_field').hidden,false);
  assert.equal(field('serial_label').textContent,'VIN / número de serie');
+ assert.equal(field('service_type').value,'');
+ field('service_type').value='Mantención preventiva';
+ field('asset_type').value='boat';
+ listeners.get('asset_type:change')();
+ assert.equal(field('service_type').value,'Mantención preventiva');
 });
 test('Agenda and quote editor use independent actions and payloads',()=>{
  assert.match(html,/id="saveAppointment"[^>]*>Guardar \/ reprogramar puesto/);
