@@ -1085,7 +1085,7 @@ async function prepararActaDigital(type){
  const id=$('workflowRequest').value;
  if(!id)throw Error('Selecciona una solicitud para generar su documento.');
  const {data:req,error}=await db.from('service_requests')
-  .select('id,customer_name,customer_phone,customer_email,plate,make,model,model_year,odometer_km,complaint,priority')
+  .select('id,customer_name,customer_phone,customer_email,plate,make,model,model_year,odometer_km,asset_type,vin,engine,equipment_hours,complaint,priority')
   .eq('id',id).single();
  if(error)throw Error('No se pudo leer la solicitud: '+error.message);
  const campos=[
