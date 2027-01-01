@@ -62,11 +62,13 @@ async function emailPdfFromStaff({pdf,requestId,email,idempotencyKey}){
  });
  const docType=guessType(pdf.filename);
  if(!docType)throw Error('Documento no compatible para correo.');
- const response=await fetch(deliveryApi,{method:'POST',mode:'cors',cache:'no-store',
+ let response;
+ try { response=await fetch(deliveryApi,{method:'POST',mode:'cors',cache:'no-store',
   headers:{'Content-Type':'application/json','apikey':SUPABASE_PUBLISHABLE_KEY,'Authorization':'Bearer '+session.access_token},
   body:JSON.stringify({request_id:requestId,doc_type:docType,idempotency_key:idempotencyKey,attachment:fileData})});
+ }catch{const err=Error('No se pudo confirmar el envío. No reenvíes hasta revisar la bitácora.');err.delivery_unknown=true;throw err;}
  let result={};try{result=await response.json();}catch{}
- if(!response.ok||!result.ok){const err=Error(result.error||'No se pudo enviar el correo');err.needs_setup=result.needs_setup===true;throw err;}
+ if(!response.ok||!result.ok){const err=Error(result.error||'No se pudo enviar el correo');err.needs_setup=result.needs_setup===true;err.retry_new_attempt=result.retry_new_attempt===true;err.delivery_unknown=result.delivery_unknown===true;throw err;}
  return result;
 }
 function emailManual(pdf,email,message){
@@ -229,7 +231,11 @@ function montarAccionesDocumento(holder,pdf,{phone='',email='',requestId='',mess
      try{const result=await emailManual(pdf,email,message);
        if(result==='downloaded')notice('Descargamos el PDF y abrimos tu correo: debes adjuntar el archivo y presionar Enviar.');
      }catch(e){if(e?.name!=='AbortError')notice('No pudimos compartir el archivo: '+e.message);}
-    }else{attemptId=crypto.randomUUID();notice('No se pudo enviar el correo: '+error.message);}
+    }else{
+     // For unknown delivery status preserve the same key. The database also blocks another pending delivery of this type.
+     if(error.retry_new_attempt===true)attemptId=crypto.randomUUID();
+     notice((error.delivery_unknown?'Estado de correo por confirmar: ':'No se pudo enviar el correo: ')+error.message);
+    }
    }finally{mail.disabled=false;}
   });
   row.append(mail);

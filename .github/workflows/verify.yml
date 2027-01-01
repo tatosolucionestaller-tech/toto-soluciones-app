@@ -3,7 +3,7 @@ on:
   push:
     branches: [main]
   pull_request:
-    branches: [main]
+    branches: [main, 'integracion/v32-agenda-pdf']
 jobs:
   verify:
     runs-on: ubuntu-latest
@@ -24,3 +24,9 @@ jobs:
           node --check sw.js
       - name: Ejecutar pruebas automáticas
         run: node --test workflow.test.mjs tests/static-integrity.test.mjs
+      - name: Pruebas de correo (sin red de entrega)
+        run: |
+          node --experimental-vm-modules tests/email-edge-mock.mjs
+          node tests/email-client-policy.test.mjs
+          npm ci --prefix tests/email-sql
+          node tests/email-sql/test-rpc.mjs
