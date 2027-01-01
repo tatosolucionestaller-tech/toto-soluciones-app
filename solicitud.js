@@ -3,11 +3,14 @@ import {SUPABASE_URL,SUPABASE_PUBLISHABLE_KEY} from './config.js';
 const $=id=>document.getElementById(id);
 const KEY='tato_express_key_v18',RECEIPT='tato_express_receipt_v18';
 const api=SUPABASE_URL.replace(/\/$/,'')+'/functions/v1/express-intake';
+const cloudPreview=globalThis.location?.hostname?.endsWith('.tato-soluciones.pages.dev')??false;
 const workshopPhone='56999346293';
 const hourAssets=new Set(['jet_ski','boat','sailboat','generator','large_engine']);
-function refreshAssetFields(){const type=$('asset_type').value;const hours=hourAssets.has(type);const road=['auto','motorcycle'].includes(type);$('hours_field').hidden=!hours;$('odometer_field').hidden=!road;$('serial_label').textContent=road?'VIN / número de serie':'Número de serie del equipo';$('odometer_km').disabled=!road;$('equipment_hours').disabled=!hours;if(!road)$('odometer_km').value='';if(!hours)$('equipment_hours').value='';}
+const shortcutServiceAsset=new Map([['Mantención de equipos electrógenos','generator'],['Reparación y mantención de motores grandes','large_engine']]);
+function refreshAssetFields(){const type=$('asset_type').value;const hours=hourAssets.has(type);const road=['auto','motorcycle'].includes(type);$('hours_field').hidden=!hours;$('odometer_field').hidden=!road;$('serial_label').textContent=road?'VIN / número de serie':'Número de serie del equipo';$('odometer_km').disabled=!road;$('equipment_hours').disabled=!hours;if(!road)$('odometer_km').value='';if(!hours)$('equipment_hours').value='';const specificAsset=shortcutServiceAsset.get($('service_type').value);if(specificAsset&&specificAsset!==type)$('service_type').value='';}
 $('asset_type').addEventListener('change',refreshAssetFields);refreshAssetFields();
 const msg=text=>{$('message').textContent=text;};
+if(cloudPreview){$('send').disabled=true;$('send').textContent='Vista de prueba: envío deshabilitado';msg('Solo para revisar. Usa demo.html con datos ficticios.');}
 const value=id=>$(id).value.trim();
 const priority=()=>document.querySelector('[name="priority"]:checked')?.value||'normal';
 const selectedContact=()=>document.querySelector('[name="contact_method"]:checked')?.value||'whatsapp';
@@ -65,11 +68,12 @@ time.addEventListener('change',()=>{
 });
 document.querySelectorAll('[data-service]').forEach(link=>link.addEventListener('click',()=>{
  $('service_type').value=link.dataset.service||'';
- if(link.dataset.assetType)$('asset_type').value=link.dataset.assetType;
+ if(link.dataset.assetType){$('asset_type').value=link.dataset.assetType;refreshAssetFields();}
  $('intake').querySelector('details').open=true;
 }));
 $('intake').addEventListener('submit',async event=>{
  event.preventDefault();
+ if(cloudPreview){msg('Vista de prueba: no se envían solicitudes. Usa demo.html con datos ficticios.');return;}
  const btn=$('send');if(btn.disabled)return;
  const phone=value('customer_phone').replace(/[^\d+()\s.-]/g,'');
  const payload={

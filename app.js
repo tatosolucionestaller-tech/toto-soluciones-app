@@ -1,15 +1,17 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.57.0';
 import { SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY } from './config.js';
-import { validSlot, quoteTotal, chileLocalToIso } from './workflow-utils.mjs';
+import { validSlot, quoteTotal, chileLocalToIso, bookingPayload, canEditAppointment, saveAppointmentOnly, isNonroadAsset, physicalReceptionPayload } from './workflow-utils.mjs';
 import { crearDocumentoTato, descargarDocumento, compartirDocumento } from './documentos-pdf.js';
 const $ = id => document.getElementById(id);
-const configured = SUPABASE_URL.startsWith('https://') && !SUPABASE_URL.includes('YOUR_PROJECT') && !SUPABASE_PUBLISHABLE_KEY.includes('YOUR_PUBLIC_KEY');
+const cloudPreview=globalThis.location?.hostname?.endsWith('.tato-soluciones.pages.dev')??false;
+const configured = !cloudPreview && SUPABASE_URL.startsWith('https://') && !SUPABASE_URL.includes('YOUR_PROJECT') && !SUPABASE_PUBLISHABLE_KEY.includes('YOUR_PUBLIC_KEY');
 const db = configured ? createClient(SUPABASE_URL,SUPABASE_PUBLISHABLE_KEY) : null;
 const notice = text => { $('notice').textContent=text; };
 const validTransitions = {received:['reviewing','cancelled'],reviewing:['appointment_proposed','cancelled'],appointment_proposed:['confirmed','reviewing','cancelled'],confirmed:['in_workshop','cancelled'],in_workshop:['completed'],completed:[],cancelled:[]};
 const assetLabels = {auto:'Auto / vehículo',motorcycle:'Motocicleta',jet_ski:'Moto de agua',boat:'Lancha',sailboat:'Velero',generator:'Equipo electrógeno industrial',large_engine:'Motor de gran tamaño'};
 const labels = {received:'Recibida',reviewing:'En revisión',appointment_proposed:'Hora propuesta',confirmed:'Confirmada',in_workshop:'En taller',completed:'Finalizada',cancelled:'Cancelada'};
-let currentUser=null,isStaff=false;
+let currentUser=null,isStaff=false,staffRole=null;
+let workflowLoadNonce=0,workflowSnapshot=null,workflowBusy=false;
 
 const quoteApi=SUPABASE_URL.replace(/\/$/,'')+'/functions/v1/express-quote';
 const guestClaimStore='tato_claim_approved_quote_v1';
@@ -318,7 +320,7 @@ function node(tag,text,cls){const e=document.createElement(tag);if(text!==undefi
 function record(item,staff=false){
  const wrap=node('article',undefined,'record'+(item.priority==='urgent'?' record-urgent':''));
  const heading=node('div',undefined,'record-heading');
- heading.append(node('strong',(assetLabels[item.asset_type]||'Vehículo')+' · '+(item.make||'')+' '+(item.model||'')+' · '+(item.plate||'Sin patente')));
+ heading.append(node('strong',(assetLabels[item.asset_type]||'Vehículo')+' · '+(item.make||'')+' '+(item.model||'')+' · '+(isNonroadAsset(item.asset_type)?(item.vin?'Serie '+item.vin:'Serie por verificar'):(item.plate||'Sin patente'))));
  if(item.priority==='urgent')heading.append(node('span','PRIORIDAD URGENTE','urgent-badge'));
  if(item.intake_source==='web_express')heading.append(node('span','Solicitud Express','express-badge'));
  if(item.intake_source==='phone')heading.append(node('span','Recepción telefónica','express-badge'));
@@ -431,7 +433,8 @@ if(expressIds.length){
  }
 }
 if(!data?.length)list.append(node('p','No hay solicitudes.'));else {data.sort((a,b)=>(a.status==='received'?0:1)-(b.status==='received'?0:1)||(a.priority==='urgent'?0:1)-(b.priority==='urgent'?0:1)||new Date(b.created_at)-new Date(a.created_at));data.forEach(item=>list.append(record(item,true)));}const picker=$('workflowRequest');const chosen=picker.value;picker.replaceChildren(new Option('Selecciona una solicitud',''));for(const item of data||[])picker.append(new Option(`${item.plate||'Sin patente'} · ${item.customer_name} · ${labels[item.status]||item.status}`,item.id));if(data?.some(x=>x.id===chosen))picker.value=chosen;}
-let sessionVersion=0;async function sessionChanged(session){const version=++sessionVersion;currentUser=session?.user||null;isStaff=false;document.body.classList.remove('staff-mode');$('tabNew').hidden=false;$('tabMine').hidden=false;$('tabStaff').hidden=true;$('tabDashboard').hidden=true;$('staff').hidden=true;$('dashboard').hidden=true;$('staffList').replaceChildren();$('mineList').replaceChildren();$('myQuotes').replaceChildren();$('auth').hidden=!!currentUser;$('app').hidden=!currentUser;$('logout').hidden=!currentUser;if(!currentUser)return;const {data}=await db.from('staff_profiles').select('role,active').eq('user_id',currentUser.id).maybeSingle();if(version!==sessionVersion||!currentUser)return;isStaff=!!data?.active;
+let sessionVersion=0;async function sessionChanged(session){const version=++sessionVersion;currentUser=session?.user||null;isStaff=false;staffRole=null;workflowSnapshot=null;workflowLoadNonce++;document.body.classList.remove('staff-mode');$('tabNew').hidden=false;$('tabMine').hidden=false;$('tabStaff').hidden=true;$('tabDashboard').hidden=true;$('staff').hidden=true;$('dashboard').hidden=true;$('staffList').replaceChildren();$('mineList').replaceChildren();$('myQuotes').replaceChildren();$('auth').hidden=!!currentUser;$('app').hidden=!currentUser;$('logout').hidden=!currentUser;if(!currentUser)return;const {data}=await db.from('staff_profiles').select('role,active').eq('user_id',currentUser.id).maybeSingle();if(version!==sessionVersion||!currentUser)return;isStaff=!!data?.active;staffRole=isStaff?data.role:null;
+ renderWorkflowControls();
  document.body.classList.toggle('staff-mode',isStaff);
  $('tabNew').hidden=isStaff;$('tabMine').hidden=isStaff;
  $('tabStaff').hidden=!isStaff;$('tabDashboard').hidden=!isStaff;
@@ -439,7 +442,7 @@ let sessionVersion=0;async function sessionChanged(session){const version=++sess
  $('heroTitle').textContent=isStaff?'Control Center · Tato Soluciones':'Mi vehículo y mis atenciones';
  $('heroDescription').textContent=isStaff?'Recibe solicitudes Express, prioriza urgencias, responde por WhatsApp y gestiona diagnósticos, presupuestos y cinco puestos.':'Consulta tus solicitudes, presupuestos y el avance de los trabajos que hayas aprobado.';
  showTab(isStaff?'staff':'mine');if(!isStaff)claimApprovedQuote(session);}
-if(!configured){$('setup').hidden=false;$('auth').hidden=true;}else{db.auth.getSession().then(({data})=>sessionChanged(data.session));db.auth.onAuthStateChange((event,session)=>{sessionChanged(session);if(event==='PASSWORD_RECOVERY'){$('auth').hidden=false;$('newPasswordForm').hidden=false;notice('Escribe tu nueva contraseña.');}});}
+if(!configured){$('setup').hidden=false;$('auth').hidden=true;if(cloudPreview)$('setup').replaceChildren(node('h2','Vista de prueba sin conexión'),node('p','Esta vista no permite iniciar sesión ni registrar información real. Usa demo.html para un recorrido ficticio.'));}else{db.auth.getSession().then(({data})=>sessionChanged(data.session));db.auth.onAuthStateChange((event,session)=>{sessionChanged(session);if(event==='PASSWORD_RECOVERY'){$('auth').hidden=false;$('newPasswordForm').hidden=false;notice('Escribe tu nueva contraseña.');}});}
 $('authForm').addEventListener('submit',async e=>{e.preventDefault();if(!db)return;const f=new FormData(e.target);const {error}=await db.auth.signInWithPassword({email:String(f.get('email')),password:String(f.get('password'))});notice(error?`No se pudo ingresar: ${error.message}`:'Sesión iniciada');});
 $('signup').addEventListener('click',async()=>{const f=new FormData($('authForm'));const email=String(f.get('email')||'');const password=String(f.get('password')||'');if(!email||password.length<8)return notice('Ingresa un correo y una contraseña de al menos 8 caracteres.');const claim=sessionStorage.getItem(guestClaimStore);const options=claim?{emailRedirectTo:location.origin+'/app-real.html?claim='+encodeURIComponent(claim)}:undefined;const {error}=await db.auth.signUp({email,password,options});notice(error?error.message:'Revisa tu correo para verificar la cuenta, si la confirmación está habilitada.');});
 $('reset').addEventListener('click',async()=>{const email=String(new FormData($('authForm')).get('email')||'');if(!email)return notice('Escribe tu correo primero.');const {error}=await db.auth.resetPasswordForEmail(email,{redirectTo:location.origin+location.pathname});notice(error?error.message:'Si existe una cuenta, recibirás un correo con instrucciones.');});
@@ -663,29 +666,94 @@ $('partsEstimateForm').addEventListener('submit',async event=>{
  finally{btn.disabled=false;}
 });
 
-async function loadWorkstations(){if(!isStaff)return;const {data,error}=await db.from('workstations').select('id,name,active').eq('active',true).order('id');if(error)return notice(error.message);const sel=$('workstation');sel.replaceChildren(new Option('Sin asignar',''));for(const x of data||[])sel.append(new Option(x.name,x.id));try{await refreshPhoneStations();}catch(e){notice(e.message);}}
-$('workflowRequest').addEventListener('change',async()=>{const id=$('workflowRequest').value;loadPartEstimates();loadFormalizationStatus();const form=$('workflowForm');form.reset();if(!id)return;const {data,error}=await db.from('intake_workflow').select('*').eq('request_id',id).maybeSingle();if(error)return notice(error.message);if(!data)return;for(const key of ['diagnosis','diagnosis_tests','public_scope','labor_clp','parts_clp','tax_clp','internal_cost_clp','workstation_id'])if(form.elements[key])form.elements[key].value=data[key]??'';form.elements.appointment_at.value=dateLocal(data.appointment_at);form.elements.appointment_end.value=dateLocal(data.appointment_end);$('offerQuote').disabled=data.quote_status!=='draft';updateTotal();});
+const appointmentFields=['appointment_at','appointment_end','workstation_id'];
+const quoteFields=['diagnosis','diagnosis_tests','public_scope','labor_clp','parts_clp','tax_clp','internal_cost_clp'];
+const canEditBudget=(snapshot)=>!!snapshot&&['admin','manager','reception'].includes(staffRole)&&
+ ['received','reviewing','appointment_proposed','confirmed'].includes(snapshot.status)&&
+ !snapshot.flow?.repair_order_id&&(!snapshot.flow||snapshot.flow.quote_status==='draft');
+function renderWorkflowControls(){
+ const f=$('workflowForm').elements,s=workflowSnapshot;
+ const a=!workflowBusy&&!!s&&canEditAppointment(staffRole,s.status,s.flow);
+ const q=!workflowBusy&&canEditBudget(s);
+ for(const name of appointmentFields)f[name].disabled=!a;
+ for(const name of quoteFields)f[name].disabled=!q;
+ $('saveAppointment').disabled=!a;
+ $('saveQuote').disabled=!q;
+ $('offerQuote').disabled=!q||!s?.flow;
+ $('workflowHint').textContent=!s?'Selecciona una solicitud para editar la agenda y el presupuesto.':
+  s.flow&&s.flow.quote_status!=='draft'?'Presupuesto '+s.flow.quote_status.replace('offered','ofrecido').replace('approved','aprobado').replace('rejected','rechazado')+' · no editable. '+(a?'Puedes reprogramar solo el puesto y horario.':'La agenda ya no se puede modificar desde aquí.'):
+  'El puesto y el presupuesto se guardan por separado. Guarda el borrador antes de ofrecerlo al cliente.';
+}
+async function loadWorkstations(){
+ if(!isStaff)return;
+ const {data,error}=await db.from('workstations').select('id,name,active').eq('active',true).order('id');
+ if(error)return notice(error.message);
+ const sel=$('workstation'),selected=sel.value||String(workflowSnapshot?.flow?.workstation_id??'');
+ sel.replaceChildren(new Option('Sin asignar',''));
+ for(const x of data||[])sel.append(new Option(x.name,x.id));
+ if(data?.some(x=>String(x.id)===selected))sel.value=selected;
+ try{await refreshPhoneStations();}catch(e){notice(e.message);}
+}
+async function loadWorkflowSelection(){
+ const id=$('workflowRequest').value,ticket=++workflowLoadNonce,form=$('workflowForm');
+ workflowSnapshot=null;form.reset();$('workflowRequest').value=id;updateTotal();renderWorkflowControls();
+ loadPartEstimates();loadFormalizationStatus();
+ if(!isStaff||!id)return;
+ const [{data:req,error:reqError},{data:flow,error:flowError}]=await Promise.all([
+  db.from('service_requests').select('id,status').eq('id',id).maybeSingle(),
+  db.from('intake_workflow').select('*').eq('request_id',id).maybeSingle()
+ ]);
+ if(ticket!==workflowLoadNonce||$('workflowRequest').value!==id)return;
+ if(reqError||flowError||!req)return notice(reqError?.message||flowError?.message||'No se encontró la solicitud.');
+ workflowSnapshot={id,status:req.status,flow};
+ if(flow){
+  for(const key of [...quoteFields,'workstation_id'])form.elements[key].value=flow[key]??'';
+  form.elements.appointment_at.value=dateLocal(flow.appointment_at);form.elements.appointment_end.value=dateLocal(flow.appointment_end);
+ }
+ updateTotal();renderWorkflowControls();
+}
+$('workflowRequest').addEventListener('change',loadWorkflowSelection);
+renderWorkflowControls();
 
 /* Fase 1 / V25: vínculo seguro del presupuesto aprobado con orden de reparación. */
-let formalizationNonce=0;
+let formalizationNonce=0,formalizationContext=null;
+function setFormalizationAssetFields(type){
+ const equipment=isNonroadAsset(type),f=$('formalizationForm').elements;
+ for(const [wrapper,input,show,required] of [
+  ['receptionPlate','plate',!equipment,true],['receptionOdometer','odometer_km',!equipment,true],
+  ['receptionSerial','serial_number',equipment,true],['receptionHours','equipment_hours',equipment,false]
+ ]){
+  $(wrapper).hidden=!show;f[input].disabled=!show;f[input].required=show&&required;
+  if(!show)f[input].value='';
+ }
+ $('docOdometerLabel').hidden=equipment;$('docOdometer').disabled=equipment;
+ if(equipment)$('docOdometer').value='';
+}
 async function loadFormalizationStatus(){
  const ticket=++formalizationNonce, id=$('workflowRequest').value;
  const status=$('formalizationStatus'),btn=$('createRepairOrder'),form=$('formalizationForm');
  const emailBtn=$('saveGuestEmail');
  $('formalizationResult').replaceChildren();
- form.reset();
+ form.reset();formalizationContext=null;setFormalizationAssetFields('auto');
  btn.disabled=true;emailBtn.disabled=!id;
- status.textContent=id?'Revisando aprobación y recepción del vehículo…':'Selecciona una solicitud en la agenda para activar la reparación.';
+ status.textContent=id?'Revisando aprobación y recepción del vehículo o equipo…':'Selecciona una solicitud en la agenda para activar la reparación.';
  if(!isStaff||!id)return;
  const [{data:req,error:reqError},{data:w,error:flowError}]=await Promise.all([
-  db.from('service_requests').select('plate,odometer_km,customer_email,intake_source,status').eq('id',id).maybeSingle(),
+  db.from('service_requests').select('asset_type,plate,odometer_km,vin,equipment_hours,customer_email,intake_source,status').eq('id',id).maybeSingle(),
   db.from('intake_workflow').select('quote_status,repair_order_id,inspection_id').eq('request_id',id).maybeSingle()
  ]);
  if(ticket!==formalizationNonce||$('workflowRequest').value!==id)return;
  if(reqError||flowError){status.textContent='No pudimos verificar la solicitud. Actualiza e inténtalo nuevamente.';return;}
  if(!req){status.textContent='No se encontró la solicitud.';return;}
- form.elements.plate.value=req.plate||'';
- form.elements.odometer_km.value=req.odometer_km??'';
+ formalizationContext={id,assetType:req.asset_type};
+ setFormalizationAssetFields(req.asset_type);
+ if(isNonroadAsset(req.asset_type)){
+  form.elements.serial_number.value=req.vin||'';
+  form.elements.equipment_hours.value=req.equipment_hours??'';
+ }else{
+  form.elements.plate.value=req.plate||'';
+  form.elements.odometer_km.value=req.odometer_km??'';
+ }
  $('guestEmailForm').elements.email.value=req.customer_email||'';
  emailBtn.disabled=!['phone','web_express'].includes(req.intake_source);
  if(w?.repair_order_id){
@@ -695,33 +763,30 @@ async function loadFormalizationStatus(){
   $('formalizationResult').append(a);
   return;
  }
- if(w?.quote_status==='approved'){
+ if(w?.quote_status==='approved'&&['admin','manager','reception'].includes(staffRole)&&!['completed','cancelled'].includes(req.status)){
   btn.disabled=false;
   status.textContent='Presupuesto aprobado: registra la inspección física y confirma el ingreso para crear la orden.';
  }else{
   btn.disabled=true;
-  status.textContent='Todavía no se puede generar la orden: '+(w?.quote_status==='offered'?'esperando decisión del cliente.':w?.quote_status==='rejected'?'presupuesto rechazado.':'primero prepara, ofrece y consigue la aprobación del presupuesto.');
+  status.textContent='Todavía no se puede generar la orden: '+(!['admin','manager','reception'].includes(staffRole)?'solo administración o recepción puede abrir una orden.':['completed','cancelled'].includes(req.status)?'la solicitud está cerrada.':w?.quote_status==='offered'?'esperando decisión del cliente.':w?.quote_status==='rejected'?'presupuesto rechazado.':'primero prepara, ofrece y consigue la aprobación del presupuesto.');
  }
 }
 $('formalizationForm').addEventListener('submit',async e=>{
  e.preventDefault();
  if(!isStaff)return notice('Solo personal autorizado del taller.');
  const id=$('workflowRequest').value,btn=$('createRepairOrder'),f=e.target.elements;
- if(!id||btn.disabled)return notice('Selecciona una solicitud con presupuesto aprobado.');
- if(!$('confirmPhysical').checked)return notice('Confirma que revisaste físicamente el vehículo.');
- if(!confirm('¿Confirmas que el vehículo ya está en el taller, inspeccionaste su estado y el cliente aprobó el presupuesto? Esta acción abrirá la orden de reparación.'))return;
+ if(!id||btn.disabled||formalizationContext?.id!==id)return notice('Selecciona una solicitud con presupuesto aprobado.');
+ if(!$('confirmPhysical').checked)return notice('Confirma que revisaste físicamente el vehículo o equipo.');
+ if(!confirm('¿Confirmas que el vehículo o equipo ya está en el taller, inspeccionaste su identificación y estado, y el cliente aprobó el presupuesto? Esta acción abrirá la orden de reparación.'))return;
  btn.disabled=true;btn.textContent='Creando orden…';
  try{
-  const plate=f.plate.value.toUpperCase().replace(/[^A-Z0-9]/g,'');
-  const km=Number(f.odometer_km.value);
-  const notes=f.mechanical_notes.value.trim();
-  const fuel=f.fuel_level.value===''?null:Number(f.fuel_level.value);
-  if(!/^[A-Z0-9]{5,8}$/.test(plate)||!Number.isSafeInteger(km)||km<0||km>3000000||notes.length<15||notes.length>2000||fuel!==null&&(!Number.isInteger(fuel)||fuel<0||fuel>100))throw Error('Revisa patente, kilometraje, combustible e inspección.');
-  const {data,error}=await db.rpc('finalize_approved_intake',{
-   p_request_id:id,p_plate:plate,p_odometer_km:km,p_mechanical_notes:notes,
-   p_exterior_notes:f.exterior_notes.value.trim(),p_interior_notes:f.interior_notes.value.trim(),
-   p_fuel_level:fuel,p_confirmed:true
+  const {rpc,params}=physicalReceptionPayload(formalizationContext.assetType,id,{
+   plate:f.plate.value,odometer_km:f.odometer_km.value,serial_number:f.serial_number.value,
+   equipment_hours:f.equipment_hours.value,mechanical_notes:f.mechanical_notes.value,
+   exterior_notes:f.exterior_notes.value,interior_notes:f.interior_notes.value,
+   fuel_level:f.fuel_level.value,confirmed:$('confirmPhysical').checked
   });
+  const {data,error}=await db.rpc(rpc,params);
   if(error)throw error;
   const order=Array.isArray(data)?data[0]:data;
   if(!order?.order_id)throw Error('La base de datos no confirmó una orden.');
@@ -755,9 +820,64 @@ $('guestEmailForm').addEventListener('submit',async e=>{
 
 function updateTotal(){const f=$('workflowForm').elements;$('quoteTotal').textContent='Total al cliente: '+money(['labor_clp','parts_clp','tax_clp'].reduce((n,k)=>n+Number(f[k].value||0),0));}
 for(const x of ['labor_clp','parts_clp','tax_clp'])$('workflowForm').elements[x].addEventListener('input',updateTotal);updateTotal();
-function workflowPayload(){const f=$('workflowForm').elements;const id=f.request_id.value;if(!id)throw Error('Selecciona una solicitud');const start=f.appointment_at.value,end=f.appointment_end.value,station=f.workstation_id.value;if((start||end||station)&&!(start&&end&&station))throw Error('Completa inicio, fin y puesto, o deja los tres vacíos');if(start&&!validSlot(isoLocal(start),isoLocal(end)))throw Error('Reserva fuera de horario (lunes a viernes 08:30–17:00 Chile) o intervalo inválido');const data={request_id:id,appointment_at:isoLocal(start),appointment_end:isoLocal(end),workstation_id:station?Number(station):null};for(const key of ['diagnosis','diagnosis_tests','public_scope'])data[key]=f[key].value.trim()||null;for(const key of ['labor_clp','parts_clp','tax_clp','internal_cost_clp']){data[key]=Number(f[key].value||0);if(!Number.isSafeInteger(data[key])||data[key]<0)throw Error('Monto inválido');}quoteTotal(data.labor_clp,data.parts_clp,data.tax_clp);return data;}
-async function saveWorkflow(offer=false){try{const data=workflowPayload();const {data:existing,error:lookupError}=await db.from('intake_workflow').select('quote_status').eq('request_id',data.request_id).maybeSingle();if(lookupError)throw lookupError;if(existing?.quote_status!=='draft'&&existing)throw Error('Presupuesto ya ofrecido o decidido. No puede modificarse desde este formulario.');if(offer){if(!data.public_scope||data.public_scope.length<10)throw Error('Describe claramente los trabajos ofrecidos');data.quote_status='offered';}const {error}=await db.from('intake_workflow').upsert(data,{onConflict:'request_id'});if(error)throw error;notice(offer?'Presupuesto ofrecido. Ahora puedes crear el enlace seguro y enviarlo al cliente por WhatsApp.':'Borrador guardado.');$('offerQuote').disabled=offer;if(offer)await loadStaff();}catch(e){notice('No se pudo guardar: '+e.message);}}
-$('workflowForm').addEventListener('submit',e=>{e.preventDefault();saveWorkflow(false)});$('offerQuote').addEventListener('click',()=>saveWorkflow(true));
+function workflowPayload(){
+ const f=$('workflowForm').elements,data={};
+ for(const key of ['diagnosis','diagnosis_tests','public_scope'])data[key]=f[key].value.trim()||null;
+ for(const key of ['labor_clp','parts_clp','tax_clp','internal_cost_clp']){
+  data[key]=Number(f[key].value||0);if(!Number.isSafeInteger(data[key])||data[key]<0)throw Error('Monto inválido');
+ }
+ quoteTotal(data.labor_clp,data.parts_clp,data.tax_clp);
+ return data;
+}
+async function saveWorkflow(offer=false){
+ if(workflowBusy)return;
+ const snapshot=workflowSnapshot;
+ if(!canEditBudget(snapshot))return notice('El presupuesto no está disponible para editarlo.');
+ const id=snapshot.id;
+ if(id!==$('workflowRequest').value)return notice('Selecciona una solicitud válida.');
+ if(offer&&!snapshot.flow)return notice('Guarda el borrador antes de ofrecer el presupuesto.');
+ try{
+  const data=workflowPayload();
+  if(offer&&(!data.public_scope||data.public_scope.length<10))throw Error('Describe claramente los trabajos ofrecidos.');
+  if(offer)data.quote_status='offered';
+  workflowBusy=true;renderWorkflowControls();
+  const [{data:req,error:reqError},{data:existing,error:lookupError}]=await Promise.all([
+   db.from('service_requests').select('id,status').eq('id',id).maybeSingle(),
+   db.from('intake_workflow').select('*').eq('request_id',id).maybeSingle()
+  ]);
+  if(reqError||lookupError)throw reqError||lookupError;
+  if(!req||!canEditBudget({status:req.status,flow:existing}))throw Error('El presupuesto ya no admite cambios.');
+  if((existing?.updated_at??null)!==(snapshot.flow?.updated_at??null))throw Error('La solicitud cambió. Vuelve a seleccionarla antes de guardar.');
+  const query=existing?db.from('intake_workflow').update(data).eq('request_id',id)
+    .eq('quote_status','draft').eq('updated_at',existing.updated_at):
+    db.from('intake_workflow').insert({request_id:id,...data});
+  const {data:updated,error}=await query.select('*').maybeSingle();
+  if(error)throw error;
+  if(!updated)throw Error('El presupuesto no se guardó. Actualiza la solicitud antes de intentarlo otra vez.');
+  if(workflowSnapshot===snapshot)workflowSnapshot={id,status:req.status,flow:updated};
+  notice(offer?'Presupuesto ofrecido. Ahora puedes crear el enlace seguro y enviarlo al cliente.':'Borrador guardado.');
+  if(offer)await loadStaff();
+ }catch(e){notice('No se pudo guardar: '+e.message);}
+ finally{workflowBusy=false;renderWorkflowControls();}
+}
+async function saveWorkflowAppointment(){
+ if(workflowBusy)return;
+ const snapshot=workflowSnapshot;
+ if(!snapshot||snapshot.id!==$('workflowRequest').value||!canEditAppointment(staffRole,snapshot.status,snapshot.flow))
+  return notice('Esta solicitud no permite reprogramación desde esta agenda.');
+ const f=$('workflowForm').elements;
+ try{
+  const payload=bookingPayload(f.appointment_at.value,f.appointment_end.value,f.workstation_id.value);
+  workflowBusy=true;renderWorkflowControls();
+  const updated=await saveAppointmentOnly(db,{requestId:snapshot.id,role:staffRole,expectedUpdatedAt:snapshot.flow?.updated_at??null,payload});
+  if(workflowSnapshot===snapshot)workflowSnapshot={...snapshot,flow:{...snapshot.flow,...updated}};
+  notice('Puesto y horario guardados. El diagnóstico, monto y decisión del presupuesto no se modificaron.');
+ }catch(e){notice('No se pudo guardar la agenda: '+e.message);}
+ finally{workflowBusy=false;renderWorkflowControls();}
+}
+$('workflowForm').addEventListener('submit',e=>{e.preventDefault();saveWorkflow(false)});
+$('offerQuote').addEventListener('click',()=>saveWorkflow(true));
+$('saveAppointment').addEventListener('click',saveWorkflowAppointment);
 async function loadQuotes(){if(!currentUser)return;const el=$('myQuotes');el.replaceChildren(node('p','Cargando presupuestos…'));const {data,error}=await db.rpc('my_intake_quotes');el.replaceChildren();if(error)return notice('No se pudieron consultar los presupuestos: '+error.message);if(!data?.length)return el.append(node('p','Aún no hay presupuestos para decidir.'));for(const q of data){const item=node('article',undefined,'record');item.append(node('strong',q.public_scope||'Presupuesto'),node('p','Total: '+money(q.total_clp)),node('small','Estado: '+({offered:'Pendiente de aprobación',approved:'Aprobado',rejected:'Rechazado'}[q.quote_status]||q.quote_status)));const download=node('button','Descargar presupuesto PDF','secondary');
 download.addEventListener('click',()=>{
  try{
@@ -785,7 +905,7 @@ async function loadRepairOrders(){
  const [flows,clients,vehicles,progress]=await Promise.all([
   db.from('intake_workflow').select('request_id,repair_order_id').in('repair_order_id',ids),
   db.from('clients').select('id,full_name,phone').in('id',[...new Set(rows.map(x=>x.client_id))]),
-  db.from('vehicles').select('id,plate,make,model').in('id',[...new Set(rows.map(x=>x.vehicle_id))]),
+  db.from('vehicles').select('id,asset_type,plate,serial_number,make,model').in('id',[...new Set(rows.map(x=>x.vehicle_id))]),
   db.from('intake_repair_progress').select('request_id,stage,parts_summary,parts_eta_at,estimated_delivery_at').in('request_id',(await db.from('intake_workflow').select('request_id').in('repair_order_id',ids)).data?.map(x=>x.request_id)||[])
  ]);
  if(ticket!==orderListLoadNonce)return;
@@ -805,7 +925,10 @@ async function loadRepairOrders(){
   const heading=node('div',undefined,'repair-order-header');
   heading.append(node('strong','Orden Nº '+row.order_number));
   heading.append(node('span',({approved:'Aprobada',in_progress:'En reparación',waiting_parts:'Esperando repuestos',ready:'Lista para retiro',delivered:'Entregada',open:'Abierta',cancelled:'Cancelada'})[row.status]||row.status,'repair-order-status'));
-  card.append(heading,node('p',[vehicle?.plate||'Patente no visible',vehicle?.make,vehicle?.model].filter(Boolean).join(' · ')));
+  const identity=vehicle&&isNonroadAsset(vehicle.asset_type)
+   ? [assetLabels[vehicle.asset_type],vehicle.serial_number?'Serie '+vehicle.serial_number:'Serie no visible']
+   : [vehicle?.plate||'Patente no visible'];
+  card.append(heading,node('p',[...identity,vehicle?.make,vehicle?.model].filter(Boolean).join(' · ')));
   if(client)card.append(node('small','Cliente: '+client.full_name));
   if(update?.stage)card.append(node('p','Avance: '+(repairStages[update.stage]||update.stage)));
   if(update?.parts_summary)card.append(node('p','Repuestos: '+update.parts_summary));
@@ -1076,25 +1199,36 @@ $('progressForm').addEventListener('submit',async e=>{
 async function loadHistory(){
  if(!currentUser)return;
  const el=$('myHistory');el.replaceChildren(node('p','Cargando historial…'));
- const {data,error}=await db.from('service_requests').select('id,created_at,plate,make,model,complaint,status').eq('customer_user_id',currentUser.id).order('created_at',{ascending:false}).limit(100);
+ const {data,error}=await db.from('service_requests').select('id,created_at,plate,make,model,asset_type,vin,complaint,status').eq('customer_user_id',currentUser.id).order('created_at',{ascending:false}).limit(100);
  el.replaceChildren();if(error)return notice('Historial: '+error.message);
  if(!data?.length)return el.append(node('p','Aún no hay atenciones registradas.'));
- for(const x of data){const article=node('article',undefined,'record');article.append(node('strong',`${x.plate||'Sin patente'} · ${x.make||''} ${x.model||''}`),node('small',new Date(x.created_at).toLocaleDateString('es-CL')),node('p',x.complaint),node('small',labels[x.status]||x.status));el.append(article);}
+ for(const x of data){const article=node('article',undefined,'record');article.append(node('strong',`${isNonroadAsset(x.asset_type)?(x.vin?'Serie '+x.vin:'Serie por verificar'):(x.plate||'Sin patente')} · ${x.make||''} ${x.model||''}`),node('small',new Date(x.created_at).toLocaleDateString('es-CL')),node('p',x.complaint),node('small',labels[x.status]||x.status));el.append(article);}
 }
 async function prepararActaDigital(type){
  const id=$('workflowRequest').value;
  if(!id)throw Error('Selecciona una solicitud para generar su documento.');
  const {data:req,error}=await db.from('service_requests')
-  .select('id,customer_name,customer_phone,customer_email,plate,make,model,model_year,odometer_km,complaint,priority')
+  .select('id,customer_name,customer_phone,customer_email,plate,make,model,model_year,odometer_km,asset_type,vin,engine,equipment_hours,complaint,priority')
   .eq('id',id).single();
  if(error)throw Error('No se pudo leer la solicitud: '+error.message);
+ const equipment=isNonroadAsset(req.asset_type);
+ let docRequest=req;
+ if(equipment){
+  const {data:flow,error:flowError}=await db.from('intake_workflow')
+   .select('inspection_id').eq('request_id',id).maybeSingle();
+  if(flowError||!flow?.inspection_id)throw Error('Registra primero la recepción física por serie.');
+  const {data:inspection,error:inspectionError}=await db.from('inspections')
+   .select('equipment_serial_number,equipment_hours').eq('id',flow.inspection_id).single();
+  if(inspectionError||!inspection?.equipment_serial_number)throw Error('No se pudo verificar la recepción del equipo.');
+  docRequest={...req,plate:null,odometer_km:null,vin:inspection.equipment_serial_number,equipment_hours:inspection.equipment_hours};
+ }
  const campos=[
-  {label:'Kilometraje al ingreso',value:$('docOdometer').value||'No informado'},
+  ...(equipment?[]:[{label:'Kilometraje al ingreso',value:$('docOdometer').value||'No informado'}]),
   {label:'Combustible al ingreso',value:$('docFuel').value||'No informado'},
   {label:'Estado visual / daños',value:$('docDamage').value||'No informado'},
   {label:'Llaves y accesorios',value:$('docItems').value||'No informado'}
  ];
- return {pdf:crearDocumentoTato({tipo:type,solicitud:req,campos}),req};
+ return {pdf:crearDocumentoTato({tipo:type,solicitud:docRequest,campos}),req};
 }
 for(const [buttonId,type] of [['printReception','recepcion'],['printDelivery','entrega']]){
  $(buttonId).addEventListener('click',async()=>{
@@ -1103,7 +1237,7 @@ for(const [buttonId,type] of [['printReception','recepcion'],['printDelivery','e
    const {pdf,req}=await prepararActaDigital(type);
    const container=$('docFiles');container.replaceChildren();
    container.append(node('strong','Documento listo: '+pdf.filename));
-   montarAccionesDocumento(container,pdf,{phone:req.customer_phone,email:req.customer_email,requestId:req.id,message:'Tato Soluciones: adjuntamos el registro digital de '+(type==='recepcion'?'recepción':'entrega')+' del vehículo.'});
+   montarAccionesDocumento(container,pdf,{phone:req.customer_phone,email:req.customer_email,requestId:req.id,message:'Tato Soluciones: adjuntamos el registro digital de '+(type==='recepcion'?'recepción':'entrega')+' del vehículo o equipo.'});
    notice('Archivo digital preparado. No necesitas impresora.');
   }catch(error){notice('No se pudo generar el documento: '+error.message);}
   finally{button.disabled=false;}
