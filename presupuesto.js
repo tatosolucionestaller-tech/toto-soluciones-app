@@ -1,6 +1,7 @@
 import {SUPABASE_URL,SUPABASE_PUBLISHABLE_KEY} from './config.js';
 import {crearDocumentoTato,descargarDocumento,compartirDocumento} from './documentos-pdf.js';
 const $=id=>document.getElementById(id);
+const cloudPreview=globalThis.location?.hostname?.endsWith('.tato-soluciones.pages.dev')??false;
 const API=SUPABASE_URL.replace(/\/$/,'')+'/functions/v1/express-quote';
 const KEY='tato_quote_access_v1';
 const fromUrl=new URLSearchParams(location.search).get('token');
@@ -32,6 +33,7 @@ $('share_quote').addEventListener('click',async()=>{
 const fmt=n=>new Intl.NumberFormat('es-CL',{style:'currency',currency:'CLP',maximumFractionDigits:0}).format(n||0);
 const errorText=text=>{$('status_message').textContent=text;};
 async function send(action,extra={}){
+ if(cloudPreview)throw Error('Vista de prueba sin conexión a presupuestos reales.');
  const response=await fetch(API,{method:'POST',mode:'cors',cache:'no-store',
   headers:{'Content-Type':'application/json','apikey':SUPABASE_PUBLISHABLE_KEY},
   body:JSON.stringify({action,token,...extra})});
@@ -49,6 +51,7 @@ function state(status){
  }
 }
 async function load(){
+ if(cloudPreview){$('loading').textContent='Vista de prueba: no se consultan presupuestos reales.';return;}
  if(!token){$('loading').textContent='El enlace de presupuesto no está disponible. Solicita uno nuevo al taller.';return;}
  try{
   const data=await send('view');loadedQuote=data;

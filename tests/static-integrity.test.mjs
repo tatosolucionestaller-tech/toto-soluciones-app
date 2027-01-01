@@ -173,3 +173,10 @@ test('Physical reception handler dispatches selected validated RPC and acta uses
  assert.match(acta,/plate:null,odometer_km:null,vin:inspection\.equipment_serial_number/);
  assert.match(acta,/solicitud:docRequest/);
 });
+test('Cloudflare branch preview does not authenticate, submit or load real quote data',()=>{
+ assert.match(logic,/const configured = !cloudPreview/);
+ assert.match(read('solicitud.js'),/event.preventDefault\(\);\s*if\(cloudPreview\)\{msg\(/);
+ assert.match(read('presupuesto.js'),/async function send\(action,extra=\{\}\)\{\s*if\(cloudPreview\)throw/);
+ assert.match(read('presupuesto.js'),/async function load\(\)\{\s*if\(cloudPreview\)/);
+ assert.ok([logic,read('solicitud.js'),read('presupuesto.js')].every(x=>x.includes("endsWith('.tato-soluciones.pages.dev')")));
+});

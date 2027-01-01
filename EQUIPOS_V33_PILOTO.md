@@ -5,7 +5,7 @@
 Este PR **no modifica producción ni autoriza clientes reales en la vista previa**.
 La migración se prueba primero en una base aislada restaurada. Aplicar la
 migración del PR en un entorno de pruebas antes de cargar el frontend V33.
-No aplicar el respaldo de reconstrucción a una base de producción existente.
+No aplicar el respaldo de reconstrucción a una base de producción existente. Los subdominios de vista previa de Cloudflare no permiten autenticarse, enviar solicitudes ni consultar/decidir presupuestos reales; para el piloto autenticado se necesita otra base/entorno aislados autorizados.
 
 - Auto y moto: conservan patente y kilometraje verificado, incluido cero real.
 - Moto de agua, lancha, velero, generador y motor grande: requieren serie
