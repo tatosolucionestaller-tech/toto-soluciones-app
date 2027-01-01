@@ -107,7 +107,7 @@ test('Agenda and quote editor use independent actions and payloads',()=>{
  assert.doesNotMatch(budgetBody,/appointment_at|appointment_end|workstation_id/);
  assert.match(logic,/saveAppointmentOnly\(db,\{requestId:snapshot\.id/);
  assert.match(logic,/quoteFields\)f\[name\]\.disabled=!q/);
- assert.match(read('sw.js'),/tato-shell-v32/);
+ assert.match(read('sw.js'),/tato-shell-v33/);
 });
 
 
@@ -143,4 +143,33 @@ test('Control Center appointment button preserves draft fields and never sends t
  assert.equal(ctx.workflowSnapshot.flow.quote_status,'offered');
  assert.equal(ctx.workflowBusy,false);
  assert.match(notices.at(-1),/no se modificaron/);
+});
+
+test('Physical reception controls switch identity and hide inappropriate fields',()=>{
+ for(const id of ['receptionPlate','receptionOdometer','receptionSerial','receptionHours','docOdometerLabel'])assert.ok(html.includes('id="'+id+'"'));
+ const body=logic.match(/function setFormalizationAssetFields\(type\)\{[\s\S]+?\n\}/)?.[0];
+ assert.ok(body);
+ const fields=Object.fromEntries(['plate','odometer_km','serial_number','equipment_hours'].map(k=>[k,{value:'old',disabled:false,required:false}]));
+ const elements=Object.fromEntries(['receptionPlate','receptionOdometer','receptionSerial','receptionHours','docOdometerLabel','docOdometer'].map(k=>[k,{hidden:false,value:'10'}]));
+ elements.formalizationForm={elements:fields};
+ const ctx={$:id=>elements[id],isNonroadAsset:type=>type==='boat'};
+ vm.runInNewContext(body+"\nsetFormalizationAssetFields('boat');",ctx);
+ assert.equal(elements.receptionPlate.hidden,true);assert.equal(fields.plate.disabled,true);assert.equal(fields.plate.value,'');
+ assert.equal(elements.receptionOdometer.hidden,true);assert.equal(fields.odometer_km.required,false);
+ assert.equal(elements.receptionSerial.hidden,false);assert.equal(fields.serial_number.required,true);
+ assert.equal(elements.receptionHours.hidden,false);assert.equal(fields.equipment_hours.required,false);
+ assert.equal(elements.docOdometer.disabled,true);
+ vm.runInNewContext("setFormalizationAssetFields('auto');",ctx);
+ assert.equal(elements.receptionSerial.hidden,true);assert.equal(fields.serial_number.value,'');
+ assert.equal(elements.receptionPlate.hidden,false);assert.equal(fields.plate.required,true);
+});
+test('Physical reception handler dispatches selected validated RPC and acta uses verified inspection',()=>{
+ const body=logic.match(/\$\('formalizationForm'\)\.addEventListener\('submit',[\s\S]+?\n\}\);/)?.[0];assert.ok(body);
+ assert.match(body,/physicalReceptionPayload\(formalizationContext\.assetType,id/);
+ assert.match(body,/db\.rpc\(rpc,params\)/);
+ assert.match(body,/formalizationContext\?\.id!==id/);
+ const acta=logic.match(/async function prepararActaDigital\(type\)\{[\s\S]+?\n\}/)?.[0];assert.ok(acta);
+ assert.match(acta,/equipment_serial_number,equipment_hours/);
+ assert.match(acta,/plate:null,odometer_km:null,vin:inspection\.equipment_serial_number/);
+ assert.match(acta,/solicitud:docRequest/);
 });

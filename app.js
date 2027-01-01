@@ -1,6 +1,6 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.57.0';
 import { SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY } from './config.js';
-import { validSlot, quoteTotal, chileLocalToIso, bookingPayload, canEditAppointment, saveAppointmentOnly } from './workflow-utils.mjs';
+import { validSlot, quoteTotal, chileLocalToIso, bookingPayload, canEditAppointment, saveAppointmentOnly, isNonroadAsset, physicalReceptionPayload } from './workflow-utils.mjs';
 import { crearDocumentoTato, descargarDocumento, compartirDocumento } from './documentos-pdf.js';
 const $ = id => document.getElementById(id);
 const configured = SUPABASE_URL.startsWith('https://') && !SUPABASE_URL.includes('YOUR_PROJECT') && !SUPABASE_PUBLISHABLE_KEY.includes('YOUR_PUBLIC_KEY');
@@ -319,7 +319,7 @@ function node(tag,text,cls){const e=document.createElement(tag);if(text!==undefi
 function record(item,staff=false){
  const wrap=node('article',undefined,'record'+(item.priority==='urgent'?' record-urgent':''));
  const heading=node('div',undefined,'record-heading');
- heading.append(node('strong',(assetLabels[item.asset_type]||'Vehículo')+' · '+(item.make||'')+' '+(item.model||'')+' · '+(item.plate||'Sin patente')));
+ heading.append(node('strong',(assetLabels[item.asset_type]||'Vehículo')+' · '+(item.make||'')+' '+(item.model||'')+' · '+(isNonroadAsset(item.asset_type)?(item.vin?'Serie '+item.vin:'Serie por verificar'):(item.plate||'Sin patente'))));
  if(item.priority==='urgent')heading.append(node('span','PRIORIDAD URGENTE','urgent-badge'));
  if(item.intake_source==='web_express')heading.append(node('span','Solicitud Express','express-badge'));
  if(item.intake_source==='phone')heading.append(node('span','Recepción telefónica','express-badge'));
@@ -715,25 +715,44 @@ $('workflowRequest').addEventListener('change',loadWorkflowSelection);
 renderWorkflowControls();
 
 /* Fase 1 / V25: vínculo seguro del presupuesto aprobado con orden de reparación. */
-let formalizationNonce=0;
+let formalizationNonce=0,formalizationContext=null;
+function setFormalizationAssetFields(type){
+ const equipment=isNonroadAsset(type),f=$('formalizationForm').elements;
+ for(const [wrapper,input,show,required] of [
+  ['receptionPlate','plate',!equipment,true],['receptionOdometer','odometer_km',!equipment,true],
+  ['receptionSerial','serial_number',equipment,true],['receptionHours','equipment_hours',equipment,false]
+ ]){
+  $(wrapper).hidden=!show;f[input].disabled=!show;f[input].required=show&&required;
+  if(!show)f[input].value='';
+ }
+ $('docOdometerLabel').hidden=equipment;$('docOdometer').disabled=equipment;
+ if(equipment)$('docOdometer').value='';
+}
 async function loadFormalizationStatus(){
  const ticket=++formalizationNonce, id=$('workflowRequest').value;
  const status=$('formalizationStatus'),btn=$('createRepairOrder'),form=$('formalizationForm');
  const emailBtn=$('saveGuestEmail');
  $('formalizationResult').replaceChildren();
- form.reset();
+ form.reset();formalizationContext=null;setFormalizationAssetFields('auto');
  btn.disabled=true;emailBtn.disabled=!id;
- status.textContent=id?'Revisando aprobación y recepción del vehículo…':'Selecciona una solicitud en la agenda para activar la reparación.';
+ status.textContent=id?'Revisando aprobación y recepción del vehículo o equipo…':'Selecciona una solicitud en la agenda para activar la reparación.';
  if(!isStaff||!id)return;
  const [{data:req,error:reqError},{data:w,error:flowError}]=await Promise.all([
-  db.from('service_requests').select('plate,odometer_km,customer_email,intake_source,status').eq('id',id).maybeSingle(),
+  db.from('service_requests').select('asset_type,plate,odometer_km,vin,equipment_hours,customer_email,intake_source,status').eq('id',id).maybeSingle(),
   db.from('intake_workflow').select('quote_status,repair_order_id,inspection_id').eq('request_id',id).maybeSingle()
  ]);
  if(ticket!==formalizationNonce||$('workflowRequest').value!==id)return;
  if(reqError||flowError){status.textContent='No pudimos verificar la solicitud. Actualiza e inténtalo nuevamente.';return;}
  if(!req){status.textContent='No se encontró la solicitud.';return;}
- form.elements.plate.value=req.plate||'';
- form.elements.odometer_km.value=req.odometer_km??'';
+ formalizationContext={id,assetType:req.asset_type};
+ setFormalizationAssetFields(req.asset_type);
+ if(isNonroadAsset(req.asset_type)){
+  form.elements.serial_number.value=req.vin||'';
+  form.elements.equipment_hours.value=req.equipment_hours??'';
+ }else{
+  form.elements.plate.value=req.plate||'';
+  form.elements.odometer_km.value=req.odometer_km??'';
+ }
  $('guestEmailForm').elements.email.value=req.customer_email||'';
  emailBtn.disabled=!['phone','web_express'].includes(req.intake_source);
  if(w?.repair_order_id){
@@ -743,33 +762,30 @@ async function loadFormalizationStatus(){
   $('formalizationResult').append(a);
   return;
  }
- if(w?.quote_status==='approved'){
+ if(w?.quote_status==='approved'&&['admin','manager','reception'].includes(staffRole)&&!['completed','cancelled'].includes(req.status)){
   btn.disabled=false;
   status.textContent='Presupuesto aprobado: registra la inspección física y confirma el ingreso para crear la orden.';
  }else{
   btn.disabled=true;
-  status.textContent='Todavía no se puede generar la orden: '+(w?.quote_status==='offered'?'esperando decisión del cliente.':w?.quote_status==='rejected'?'presupuesto rechazado.':'primero prepara, ofrece y consigue la aprobación del presupuesto.');
+  status.textContent='Todavía no se puede generar la orden: '+(!['admin','manager','reception'].includes(staffRole)?'solo administración o recepción puede abrir una orden.':['completed','cancelled'].includes(req.status)?'la solicitud está cerrada.':w?.quote_status==='offered'?'esperando decisión del cliente.':w?.quote_status==='rejected'?'presupuesto rechazado.':'primero prepara, ofrece y consigue la aprobación del presupuesto.');
  }
 }
 $('formalizationForm').addEventListener('submit',async e=>{
  e.preventDefault();
  if(!isStaff)return notice('Solo personal autorizado del taller.');
  const id=$('workflowRequest').value,btn=$('createRepairOrder'),f=e.target.elements;
- if(!id||btn.disabled)return notice('Selecciona una solicitud con presupuesto aprobado.');
- if(!$('confirmPhysical').checked)return notice('Confirma que revisaste físicamente el vehículo.');
- if(!confirm('¿Confirmas que el vehículo ya está en el taller, inspeccionaste su estado y el cliente aprobó el presupuesto? Esta acción abrirá la orden de reparación.'))return;
+ if(!id||btn.disabled||formalizationContext?.id!==id)return notice('Selecciona una solicitud con presupuesto aprobado.');
+ if(!$('confirmPhysical').checked)return notice('Confirma que revisaste físicamente el vehículo o equipo.');
+ if(!confirm('¿Confirmas que el vehículo o equipo ya está en el taller, inspeccionaste su identificación y estado, y el cliente aprobó el presupuesto? Esta acción abrirá la orden de reparación.'))return;
  btn.disabled=true;btn.textContent='Creando orden…';
  try{
-  const plate=f.plate.value.toUpperCase().replace(/[^A-Z0-9]/g,'');
-  const km=Number(f.odometer_km.value);
-  const notes=f.mechanical_notes.value.trim();
-  const fuel=f.fuel_level.value===''?null:Number(f.fuel_level.value);
-  if(!/^[A-Z0-9]{5,8}$/.test(plate)||!Number.isSafeInteger(km)||km<0||km>3000000||notes.length<15||notes.length>2000||fuel!==null&&(!Number.isInteger(fuel)||fuel<0||fuel>100))throw Error('Revisa patente, kilometraje, combustible e inspección.');
-  const {data,error}=await db.rpc('finalize_approved_intake',{
-   p_request_id:id,p_plate:plate,p_odometer_km:km,p_mechanical_notes:notes,
-   p_exterior_notes:f.exterior_notes.value.trim(),p_interior_notes:f.interior_notes.value.trim(),
-   p_fuel_level:fuel,p_confirmed:true
+  const {rpc,params}=physicalReceptionPayload(formalizationContext.assetType,id,{
+   plate:f.plate.value,odometer_km:f.odometer_km.value,serial_number:f.serial_number.value,
+   equipment_hours:f.equipment_hours.value,mechanical_notes:f.mechanical_notes.value,
+   exterior_notes:f.exterior_notes.value,interior_notes:f.interior_notes.value,
+   fuel_level:f.fuel_level.value,confirmed:$('confirmPhysical').checked
   });
+  const {data,error}=await db.rpc(rpc,params);
   if(error)throw error;
   const order=Array.isArray(data)?data[0]:data;
   if(!order?.order_id)throw Error('La base de datos no confirmó una orden.');
@@ -888,7 +904,7 @@ async function loadRepairOrders(){
  const [flows,clients,vehicles,progress]=await Promise.all([
   db.from('intake_workflow').select('request_id,repair_order_id').in('repair_order_id',ids),
   db.from('clients').select('id,full_name,phone').in('id',[...new Set(rows.map(x=>x.client_id))]),
-  db.from('vehicles').select('id,plate,make,model').in('id',[...new Set(rows.map(x=>x.vehicle_id))]),
+  db.from('vehicles').select('id,asset_type,plate,serial_number,make,model').in('id',[...new Set(rows.map(x=>x.vehicle_id))]),
   db.from('intake_repair_progress').select('request_id,stage,parts_summary,parts_eta_at,estimated_delivery_at').in('request_id',(await db.from('intake_workflow').select('request_id').in('repair_order_id',ids)).data?.map(x=>x.request_id)||[])
  ]);
  if(ticket!==orderListLoadNonce)return;
@@ -908,7 +924,10 @@ async function loadRepairOrders(){
   const heading=node('div',undefined,'repair-order-header');
   heading.append(node('strong','Orden Nº '+row.order_number));
   heading.append(node('span',({approved:'Aprobada',in_progress:'En reparación',waiting_parts:'Esperando repuestos',ready:'Lista para retiro',delivered:'Entregada',open:'Abierta',cancelled:'Cancelada'})[row.status]||row.status,'repair-order-status'));
-  card.append(heading,node('p',[vehicle?.plate||'Patente no visible',vehicle?.make,vehicle?.model].filter(Boolean).join(' · ')));
+  const identity=vehicle&&isNonroadAsset(vehicle.asset_type)
+   ? [assetLabels[vehicle.asset_type],vehicle.serial_number?'Serie '+vehicle.serial_number:'Serie no visible']
+   : [vehicle?.plate||'Patente no visible'];
+  card.append(heading,node('p',[...identity,vehicle?.make,vehicle?.model].filter(Boolean).join(' · ')));
   if(client)card.append(node('small','Cliente: '+client.full_name));
   if(update?.stage)card.append(node('p','Avance: '+(repairStages[update.stage]||update.stage)));
   if(update?.parts_summary)card.append(node('p','Repuestos: '+update.parts_summary));
@@ -1179,10 +1198,10 @@ $('progressForm').addEventListener('submit',async e=>{
 async function loadHistory(){
  if(!currentUser)return;
  const el=$('myHistory');el.replaceChildren(node('p','Cargando historial…'));
- const {data,error}=await db.from('service_requests').select('id,created_at,plate,make,model,complaint,status').eq('customer_user_id',currentUser.id).order('created_at',{ascending:false}).limit(100);
+ const {data,error}=await db.from('service_requests').select('id,created_at,plate,make,model,asset_type,vin,complaint,status').eq('customer_user_id',currentUser.id).order('created_at',{ascending:false}).limit(100);
  el.replaceChildren();if(error)return notice('Historial: '+error.message);
  if(!data?.length)return el.append(node('p','Aún no hay atenciones registradas.'));
- for(const x of data){const article=node('article',undefined,'record');article.append(node('strong',`${x.plate||'Sin patente'} · ${x.make||''} ${x.model||''}`),node('small',new Date(x.created_at).toLocaleDateString('es-CL')),node('p',x.complaint),node('small',labels[x.status]||x.status));el.append(article);}
+ for(const x of data){const article=node('article',undefined,'record');article.append(node('strong',`${isNonroadAsset(x.asset_type)?(x.vin?'Serie '+x.vin:'Serie por verificar'):(x.plate||'Sin patente')} · ${x.make||''} ${x.model||''}`),node('small',new Date(x.created_at).toLocaleDateString('es-CL')),node('p',x.complaint),node('small',labels[x.status]||x.status));el.append(article);}
 }
 async function prepararActaDigital(type){
  const id=$('workflowRequest').value;
@@ -1191,13 +1210,24 @@ async function prepararActaDigital(type){
   .select('id,customer_name,customer_phone,customer_email,plate,make,model,model_year,odometer_km,asset_type,vin,engine,equipment_hours,complaint,priority')
   .eq('id',id).single();
  if(error)throw Error('No se pudo leer la solicitud: '+error.message);
+ const equipment=isNonroadAsset(req.asset_type);
+ let docRequest=req;
+ if(equipment){
+  const {data:flow,error:flowError}=await db.from('intake_workflow')
+   .select('inspection_id').eq('request_id',id).maybeSingle();
+  if(flowError||!flow?.inspection_id)throw Error('Registra primero la recepción física por serie.');
+  const {data:inspection,error:inspectionError}=await db.from('inspections')
+   .select('equipment_serial_number,equipment_hours').eq('id',flow.inspection_id).single();
+  if(inspectionError||!inspection?.equipment_serial_number)throw Error('No se pudo verificar la recepción del equipo.');
+  docRequest={...req,plate:null,odometer_km:null,vin:inspection.equipment_serial_number,equipment_hours:inspection.equipment_hours};
+ }
  const campos=[
-  {label:'Kilometraje al ingreso',value:$('docOdometer').value||'No informado'},
+  ...(equipment?[]:[{label:'Kilometraje al ingreso',value:$('docOdometer').value||'No informado'}]),
   {label:'Combustible al ingreso',value:$('docFuel').value||'No informado'},
   {label:'Estado visual / daños',value:$('docDamage').value||'No informado'},
   {label:'Llaves y accesorios',value:$('docItems').value||'No informado'}
  ];
- return {pdf:crearDocumentoTato({tipo:type,solicitud:req,campos}),req};
+ return {pdf:crearDocumentoTato({tipo:type,solicitud:docRequest,campos}),req};
 }
 for(const [buttonId,type] of [['printReception','recepcion'],['printDelivery','entrega']]){
  $(buttonId).addEventListener('click',async()=>{
@@ -1206,7 +1236,7 @@ for(const [buttonId,type] of [['printReception','recepcion'],['printDelivery','e
    const {pdf,req}=await prepararActaDigital(type);
    const container=$('docFiles');container.replaceChildren();
    container.append(node('strong','Documento listo: '+pdf.filename));
-   montarAccionesDocumento(container,pdf,{phone:req.customer_phone,email:req.customer_email,requestId:req.id,message:'Tato Soluciones: adjuntamos el registro digital de '+(type==='recepcion'?'recepción':'entrega')+' del vehículo.'});
+   montarAccionesDocumento(container,pdf,{phone:req.customer_phone,email:req.customer_email,requestId:req.id,message:'Tato Soluciones: adjuntamos el registro digital de '+(type==='recepcion'?'recepción':'entrega')+' del vehículo o equipo.'});
    notice('Archivo digital preparado. No necesitas impresora.');
   }catch(error){notice('No se pudo generar el documento: '+error.message);}
   finally{button.disabled=false;}

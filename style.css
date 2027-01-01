@@ -198,3 +198,6 @@ body.staff-mode .tabs button:not(.selected){background:#edf0f2;color:#27323a}
 .integration-good{background:#e0f2e6;color:#176339}
 .integration-pending{background:#fff0dd;color:#8a471a}
 @media(max-width:600px){.integration-row{align-items:flex-start;flex-direction:column}}
+
+/* Physical reception identity must remain hidden even though generic labels use display:block. */
+#formalizationForm [hidden],#docOdometerLabel[hidden]{display:none!important}

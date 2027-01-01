@@ -98,3 +98,32 @@ test('Database conflict or missing update confirmation is never reported as succ
   await assert.rejects(saveAppointmentOnly(db,{requestId:'test-request',role:'admin',expectedUpdatedAt:'t1',payload:testBooking}));
  }
 });
+
+import {isNonroadAsset,physicalReceptionPayload} from './workflow-utils.mjs';
+test('Physical reception uses separate no-plate equipment RPC and preserves real zero or no reading',()=>{
+ const base={confirmed:true,mechanical_notes:'Inspección física ficticia completa',serial_number:' gen-123 ',equipment_hours:'0',plate:'FAKE99',odometer_km:'100'};
+ const call=physicalReceptionPayload('generator','r1',base);
+ assert.equal(call.rpc,'finalize_approved_equipment');
+ assert.equal(call.params.p_serial_number,'GEN-123');
+ assert.equal(call.params.p_equipment_hours,0);
+ assert.equal(Object.hasOwn(call.params,'p_plate'),false);
+ assert.equal(Object.hasOwn(call.params,'p_odometer_km'),false);
+ assert.equal(physicalReceptionPayload('boat','r1',{...base,equipment_hours:''}).params.p_equipment_hours,null);
+ assert.ok(['jet_ski','boat','sailboat','large_engine','generator'].every(isNonroadAsset));
+});
+test('Physical reception rejects invented serial, missing, invalid hours, and missing confirmation',()=>{
+ const base={confirmed:true,mechanical_notes:'Inspección física ficticia completa',serial_number:'GEN-7',equipment_hours:'22'};
+ for(const serial of ['','SIN SERIE','N/A','00000','---','NO APLICA'])assert.throws(()=>physicalReceptionPayload('boat','r1',{...base,serial_number:serial}),/serie/);
+ for(const h of ['-1','1000001','Infinity'])assert.throws(()=>physicalReceptionPayload('boat','r1',{...base,equipment_hours:h}),/horas/);
+ assert.throws(()=>physicalReceptionPayload('boat','r1',{...base,confirmed:false}),/Confirma/);
+});
+test('Legacy physical reception preserves true zero km; blank km rejected and no equipment readings',()=>{
+ const base={confirmed:true,mechanical_notes:'Inspección física ficticia completa',plate:'ABCD12',odometer_km:'0',serial_number:'GEN-123',equipment_hours:'42'};
+ for(const type of ['auto','motorcycle']){
+  const call=physicalReceptionPayload(type,'r1',base);
+  assert.equal(call.rpc,'finalize_approved_intake');
+  assert.equal(call.params.p_odometer_km,0);
+  assert.equal(Object.hasOwn(call.params,'p_serial_number'),false);
+  assert.throws(()=>physicalReceptionPayload(type,'r1',{...base,odometer_km:''}),/kilometraje/);
+ }
+});

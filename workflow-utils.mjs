@@ -81,3 +81,29 @@ export async function saveAppointmentOnly(db,{requestId,role,expectedUpdatedAt,p
  if(!data)throw Error('No se confirmó la reserva. Vuelve a seleccionar la solicitud y revisa el estado.');
  return data;
 }
+
+// Physical reception: road assets keep plate/km; non-road assets use verified
+// serial and optional hour-meter reading. Empty hours are not the number zero.
+export function isNonroadAsset(type){
+ return ['jet_ski','boat','sailboat','generator','large_engine'].includes(type);
+}
+export function physicalReceptionPayload(type,requestId,fields){
+ if(!['auto','motorcycle'].includes(type)&&!isNonroadAsset(type))throw Error('Selecciona un tipo de equipo válido.');
+ if(!requestId||fields.confirmed!==true)throw Error('Confirma físicamente la recepción.');
+ const notes=String(fields.mechanical_notes??'').trim(),exterior=String(fields.exterior_notes??'').trim(),interior=String(fields.interior_notes??'').trim();
+ const fuelText=String(fields.fuel_level??'').trim(),fuel=fuelText===''?null:Number(fuelText);
+ if(notes.length<15||notes.length>2000||exterior.length>2000||interior.length>2000||
+    (fuel!==null&&(!Number.isInteger(fuel)||fuel<0||fuel>100)))throw Error('Revisa inspección y combustible.');
+ const params={p_request_id:requestId,p_mechanical_notes:notes,p_exterior_notes:exterior,p_interior_notes:interior,p_fuel_level:fuel,p_confirmed:true};
+ if(isNonroadAsset(type)){
+  const serial=String(fields.serial_number??'').trim().toUpperCase(),serialKey=serial.replace(/[^A-Z0-9]/g,'');
+  if(serial.length<3||serial.length>80||!serialKey||/^(0+|NA|SINSERIE|SINNUMERO|SINPATENTE|NOAPLICA|NOINFORMADO|NOIDENTIFICADO|DESCONOCIDO|UNKNOWN|PENDIENTE)$/.test(serialKey))
+   throw Error('Ingresa el número de serie físico válido, no inventado.');
+  const hoursText=String(fields.equipment_hours??'').trim(),hours=hoursText===''?null:Number(hoursText);
+  if(hours!==null&&(!Number.isFinite(hours)||hours<0||hours>1000000))throw Error('Revisa las horas verificadas del equipo.');
+  return {rpc:'finalize_approved_equipment',params:{...params,p_serial_number:serial,p_equipment_hours:hours}};
+ }
+ const plate=String(fields.plate??'').toUpperCase().replace(/[^A-Z0-9]/g,''),kmText=String(fields.odometer_km??'').trim(),km=Number(kmText);
+ if(!plateValid(plate)||kmText===''||!Number.isSafeInteger(km)||km<0||km>3000000)throw Error('Revisa patente y kilometraje.');
+ return {rpc:'finalize_approved_intake',params:{...params,p_plate:plate,p_odometer_km:km}};
+}
