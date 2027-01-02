@@ -161,17 +161,7 @@ export function descargarDocumento(blob,filename){
  a.style.display='none';document.body.append(a);a.click();a.remove();
  setTimeout(()=>URL.revokeObjectURL(url),60000);
 }
-export function compartirDocumento({blob,filename,title,message='',phone=''}) {
- const file=new File([blob],filename,{type:'application/pdf'});
- const data={files:[file],title:title||'Tato Soluciones',text:message};
- if(navigator.canShare?.({files:[file]})&&navigator.share){
-  return navigator.share(data);
- }
+export function compartirDocumento({blob,filename}) {
  descargarDocumento(blob,filename);
- const number=String(phone).replace(/\D/g,'');
- if(number.length>=8){
-  const u='https://wa.me/'+number+'?text='+encodeURIComponent(message+' (Adjunto el PDF descargado desde Tato Soluciones).');
-  window.open(u,'_blank','noopener,noreferrer');
- }
  return Promise.resolve('downloaded');
 }

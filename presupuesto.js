@@ -1,7 +1,9 @@
+import {pilotConnectionAllowed,pilotAuthCallback,restrictPilotLinks} from './pilot-policy.mjs';
 import {SUPABASE_URL,SUPABASE_PUBLISHABLE_KEY} from './config.js';
 import {crearDocumentoTato,descargarDocumento,compartirDocumento} from './documentos-pdf.js';
 const $=id=>document.getElementById(id);
-const cloudPreview=globalThis.location?.hostname?.endsWith('.tato-soluciones.pages.dev')??false;
+const cloudPreview=!pilotConnectionAllowed(globalThis.location,SUPABASE_URL,SUPABASE_PUBLISHABLE_KEY);
+restrictPilotLinks(document);
 const API=SUPABASE_URL.replace(/\/$/,'')+'/functions/v1/express-quote';
 const KEY='tato_quote_access_v1';
 const fromUrl=new URLSearchParams(location.search).get('token');

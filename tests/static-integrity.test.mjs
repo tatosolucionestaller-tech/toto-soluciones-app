@@ -67,7 +67,7 @@ test('Industrial shortcut runs the actual form listener and switches km, hours a
  const storage=new Map(),sessionStorage={getItem:key=>storage.get(key)??null,setItem:(key,value)=>storage.set(key,value)};
  const code=read('solicitud.js').replace(/^import .*;$/gm,'');
  vm.runInNewContext(code,{document,sessionStorage,crypto:{randomUUID:()=> 'test-key'},
-  SUPABASE_URL:'https://example.invalid',SUPABASE_PUBLISHABLE_KEY:'test-only',Intl,Date,Set,Map});
+  SUPABASE_URL:'https://example.invalid',SUPABASE_PUBLISHABLE_KEY:'test-only',pilotConnectionAllowed:()=>false,restrictPilotLinks:()=>{},Intl,Date,Set,Map});
  assert.equal(field('hours_field').hidden,true);
  field('odometer_km').value='12345';
  listeners.get('generator:click')();
@@ -178,5 +178,5 @@ test('Cloudflare branch preview does not authenticate, submit or load real quote
  assert.match(read('solicitud.js'),/event.preventDefault\(\);\s*if\(cloudPreview\)\{msg\(/);
  assert.match(read('presupuesto.js'),/async function send\(action,extra=\{\}\)\{\s*if\(cloudPreview\)throw/);
  assert.match(read('presupuesto.js'),/async function load\(\)\{\s*if\(cloudPreview\)/);
- assert.ok([logic,read('solicitud.js'),read('presupuesto.js')].every(x=>x.includes("endsWith('.tato-soluciones.pages.dev')")));
+ assert.ok([logic,read('solicitud.js'),read('presupuesto.js')].every(x=>x.includes("!pilotConnectionAllowed(globalThis.location,")));
 });

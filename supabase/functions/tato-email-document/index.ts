@@ -44,7 +44,7 @@ Deno.serve(async(req:Request)=>{
   const {data:request,error:requestError}=await db.from("service_requests")
     .select("customer_email,customer_name,plate").eq("id",request_id).maybeSingle();
   if(requestError||!request)return reply({ok:false,error:"Solicitud no encontrada"},404,origin);
-  const email=String(request.customer_email??"").trim();
+  let email=String(request.customer_email??"").trim();
   if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)||email.length>254)
    return reply({ok:false,error:"Esta solicitud no tiene correo válido. Usa WhatsApp."},400,origin);
   if(doc_type==="presupuesto"){
@@ -57,20 +57,24 @@ Deno.serve(async(req:Request)=>{
    if(approved?.quote_status!=="approved")
      return reply({ok:false,error:"El trabajo aún no está aprobado"},409,origin);
   }
-  const {data:existing}=await db.schema("private").from("tato_document_emails")
-    .select("state").eq("idempotency_key",idempotency_key).maybeSingle();
-  if(existing?.state==="submitted")return reply({ok:true,already_sent:true,message:"Documento enviado previamente"},200,origin);
-  if(existing?.state==="pending")return reply({ok:false,error:"Este envío está en curso. Evita reenviarlo."},409,origin);
-  const {data:recent,error:rateError}=await db.schema("private").from("tato_document_emails")
-    .select("created_at").eq("request_id",request_id).gte("created_at",new Date(Date.now()-86400000).toISOString()).limit(10);
-  if(rateError)return reply({ok:false,error:"No se pudo validar el límite de envíos"},503,origin);
-  if((recent||[]).length>=6)return reply({ok:false,error:"Límite diario de correos alcanzado para esta solicitud"},429,origin);
-  if((recent||[]).length&&Date.now()-Math.max(...recent.map(x=>new Date(x.created_at).getTime()))<120000)
-   return reply({ok:false,error:"Espera dos minutos antes de reenviar otro documento"},429,origin);
-  const {error:insError}=await db.schema("private").from("tato_document_emails").insert({
-    request_id,doc_type,staff_user_id:user.id,to_email:email,idempotency_key,state:"pending"
+  const {data:reservation,error:reserveError}=await db.rpc("tato_email_begin",{
+    p_request:request_id,p_doc_type:doc_type,p_staff:user.id,p_key:idempotency_key
   });
-  if(insError)return reply({ok:false,error:"No se pudo registrar el envío; vuelve a consultar el estado antes de reintentar"},409,origin);
+  if(reserveError||!reservation)return reply({ok:false,delivery_unknown:true,error:"No se pudo confirmar el registro del envío. No reenvíes hasta revisar la bitácora."},503,origin);
+  switch(reservation.status){
+    case "submitted":return reply({ok:true,already_sent:true,message:"Documento enviado previamente"},200,origin);
+    case "pending":return reply({ok:false,delivery_unknown:true,error:"Hay un envío en curso o pendiente de conciliación. No lo reenvíes hasta revisar la bitácora."},409,origin);
+    case "failed":return reply({ok:false,retry_new_attempt:true,error:"El envío anterior fue rechazado. Puedes iniciar un nuevo intento confirmado."},409,origin);
+    case "daily_limit":return reply({ok:false,error:"Límite diario de correos alcanzado para esta solicitud"},429,origin);
+    case "cooldown":return reply({ok:false,error:"Espera dos minutos antes de reenviar otro documento"},429,origin);
+    case "forbidden":return reply({ok:false,error:"No autorizado"},403,origin);
+    case "quote_required":return reply({ok:false,error:"El presupuesto aún no cumple los requisitos de envío"},409,origin);
+    case "invalid_email":return reply({ok:false,error:"La solicitud no tiene correo válido. Usa WhatsApp."},400,origin);
+    case "reserved":
+      if(typeof reservation.email!=="string")return reply({ok:false,delivery_unknown:true,error:"No se pudo confirmar el destinatario. Revisa la bitácora antes de reintentar."},503,origin);
+      email=reservation.email;break;
+    default:return reply({ok:false,error:"No se pudo registrar el envío; vuelve a consultar el estado antes de reintentar"},409,origin);
+  }
   const subject="Tato Soluciones | "+names[doc_type]+" · "+String(request.plate??"").slice(0,15);
   const html='<div style="background:#f5f7f9;padding:30px 10px;font-family:Arial,sans-serif;color:#142432">'+
    '<div style="max-width:600px;margin:auto;background:#fff;border-radius:14px;overflow:hidden">'+
@@ -83,23 +87,30 @@ Deno.serve(async(req:Request)=>{
    '<p>Podrás revisar y guardar el archivo PDF desde tu correo. Si el documento es un presupuesto, su recepción no representa aceptación: la aprobación debe realizarse mediante el enlace seguro entregado por el taller.</p>'+
    '<p>Si tienes dudas, comunícate con nuestro equipo antes de autorizar cualquier reparación.</p></div>'+
    '<div style="background:#f0f4f6;padding:20px 30px;font-size:12px;color:#64748b">Tato Soluciones · Arica, Chile · Documento enviado por personal autorizado.</div></div></div>';
-  const response=await fetch("https://api.resend.com/emails",{
-   method:"POST",headers:{"Authorization":"Bearer "+RESEND,"Content-Type":"application/json","Idempotency-Key":idempotency_key},
+  let response:Response;
+  try { response=await fetch("https://api.resend.com/emails", {
+   method:"POST",signal:AbortSignal.timeout(15000),headers:{"Authorization":"Bearer "+RESEND,"Content-Type":"application/json","Idempotency-Key":idempotency_key},
    body:JSON.stringify({from:FROM,to:[email],subject,html,
       attachments:[{filename,content:attachment}]})
-  });
-  const info=await response.json().catch(()=>({}));
-  if(!response.ok||!info?.id){
-    await db.schema("private").from("tato_document_emails")
-       .update({state:"failed",error_code:String(info?.name||"provider_error").slice(0,70),updated_at:new Date().toISOString()})
-       .eq("idempotency_key",idempotency_key);
-    return reply({ok:false,error:"El proveedor de correo rechazó el envío. Revisa el remitente y su verificación."},502,origin);
+  }); } catch {
+    return reply({ok:false,delivery_unknown:true,error:"No se pudo confirmar la respuesta del proveedor. No reenvíes: revisa la bitácora primero."},503,origin);
   }
-  await db.schema("private").from("tato_document_emails")
-    .update({state:"submitted",provider_id:String(info.id).slice(0,120),updated_at:new Date().toISOString()})
-    .eq("idempotency_key",idempotency_key);
+  const info=await response.json().catch(()=>({}));
+  if(!response.ok){
+    // 409, timeout and server errors can mean the provider already accepted the send.
+    // Keep the reservation pending until independently reconciled; never fabricate failure.
+    if(![400,401,403,404,422,429].includes(response.status))
+      return reply({ok:false,delivery_unknown:true,error:"Respuesta indeterminada del proveedor. No reenvíes hasta revisar la bitácora."},503,origin);
+    const {data:failed,error:failureError}=await db.rpc("tato_email_finish",{p_request:request_id,p_key:idempotency_key,p_state:"failed",p_provider_id:null,p_error_code:"provider_http_"+response.status});
+    if(failureError||failed!==true)return reply({ok:false,delivery_unknown:true,error:"Proveedor rechazó el envío, pero falta registrar el resultado. No reenvíes hasta revisar la bitácora."},503,origin);
+    return reply({ok:false,retry_new_attempt:true,error:"El proveedor rechazó el envío. Revisa el remitente y su verificación."},502,origin);
+  }
+  if(typeof info?.id!=="string"||!info.id.trim())
+    return reply({ok:false,delivery_unknown:true,error:"El proveedor respondió sin comprobante. No reenvíes hasta revisar la bitácora."},503,origin);
+  const {data:finalized,error:finalizeError}=await db.rpc("tato_email_finish",{p_request:request_id,p_key:idempotency_key,p_state:"submitted",p_provider_id:String(info.id).slice(0,120),p_error_code:null});
+  if(finalizeError||finalized!==true)return reply({ok:false,delivery_unknown:true,error:"El proveedor aceptó el correo pero falta registrar el envío. No lo reenvíes: revisa la bitácora primero."},503,origin);
   return reply({ok:true,message:"Correo aceptado por el proveedor",sent_to:email},200,origin);
  }catch(e){
-  return reply({ok:false,error:"No se pudo procesar el envío"},500,origin);
+  return reply({ok:false,delivery_unknown:true,error:"No se pudo confirmar el estado del envío. No reenvíes hasta revisar la bitácora."},500,origin);
  }
 });

@@ -1,10 +1,12 @@
+import {pilotConnectionAllowed,pilotAuthCallback,restrictPilotLinks} from './pilot-policy.mjs';
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.57.0';
 import { SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY } from './config.js';
 import { validSlot, quoteTotal, chileLocalToIso, bookingPayload, canEditAppointment, saveAppointmentOnly, isNonroadAsset, physicalReceptionPayload } from './workflow-utils.mjs';
 import { crearDocumentoTato, descargarDocumento, compartirDocumento } from './documentos-pdf.js';
 const $ = id => document.getElementById(id);
-const cloudPreview=globalThis.location?.hostname?.endsWith('.tato-soluciones.pages.dev')??false;
-const configured = !cloudPreview && SUPABASE_URL.startsWith('https://') && !SUPABASE_URL.includes('YOUR_PROJECT') && !SUPABASE_PUBLISHABLE_KEY.includes('YOUR_PUBLIC_KEY');
+const cloudPreview=!pilotConnectionAllowed(globalThis.location,SUPABASE_URL,SUPABASE_PUBLISHABLE_KEY);
+restrictPilotLinks(document);
+const configured = !cloudPreview;
 const db = configured ? createClient(SUPABASE_URL,SUPABASE_PUBLISHABLE_KEY) : null;
 const notice = text => { $('notice').textContent=text; };
 const validTransitions = {received:['reviewing','cancelled'],reviewing:['appointment_proposed','cancelled'],appointment_proposed:['confirmed','reviewing','cancelled'],confirmed:['in_workshop','cancelled'],in_workshop:['completed'],completed:[],cancelled:[]};
@@ -22,6 +24,7 @@ if(claimFromUrl&&/^[a-zA-Z0-9_-]{40,80}$/.test(claimFromUrl)){
  history.replaceState(null,'',cleanUrl.pathname+cleanUrl.search+cleanUrl.hash);
 }
 async function expressQuoteAction(action,extra={},jwt=null){
+ if(!configured)throw Error('Piloto sin conexión local');
  const headers={'Content-Type':'application/json','apikey':SUPABASE_PUBLISHABLE_KEY};
  if(jwt)headers.Authorization='Bearer '+jwt;
  const response=await fetch(quoteApi,{method:'POST',mode:'cors',cache:'no-store',headers,body:JSON.stringify({action,...extra})});
@@ -63,22 +66,17 @@ async function emailPdfFromStaff({pdf,requestId,email,idempotencyKey}){
  });
  const docType=guessType(pdf.filename);
  if(!docType)throw Error('Documento no compatible para correo.');
- const response=await fetch(deliveryApi,{method:'POST',mode:'cors',cache:'no-store',
+ let response;
+ try { response=await fetch(deliveryApi,{method:'POST',mode:'cors',cache:'no-store',
   headers:{'Content-Type':'application/json','apikey':SUPABASE_PUBLISHABLE_KEY,'Authorization':'Bearer '+session.access_token},
   body:JSON.stringify({request_id:requestId,doc_type:docType,idempotency_key:idempotencyKey,attachment:fileData})});
+ }catch{const err=Error('No se pudo confirmar el envío. No reenvíes hasta revisar la bitácora.');err.delivery_unknown=true;throw err;}
  let result={};try{result=await response.json();}catch{}
- if(!response.ok||!result.ok){const err=Error(result.error||'No se pudo enviar el correo');err.needs_setup=result.needs_setup===true;throw err;}
+ if(!response.ok||!result.ok){const err=Error(result.error||'No se pudo enviar el correo');err.needs_setup=result.needs_setup===true;err.retry_new_attempt=result.retry_new_attempt===true;err.delivery_unknown=result.delivery_unknown===true;throw err;}
  return result;
 }
 function emailManual(pdf,email,message){
- const file=new File([pdf.blob],pdf.filename,{type:'application/pdf'});
- if(navigator.canShare?.({files:[file]})&&navigator.share){
-   return navigator.share({files:[file],title:pdf.title,text:message+'\nDestinatario: '+email});
- }
  descargarDocumento(pdf.blob,pdf.filename);
- const subject='Tato Soluciones | '+pdf.title;
- const body=message+'\n\nAdjunta el archivo descargado: '+pdf.filename+'\n\nTato Soluciones';
- window.open('mailto:'+encodeURIComponent(email)+'?subject='+encodeURIComponent(subject)+'&body='+encodeURIComponent(body),'_blank','noopener,noreferrer');
  return Promise.resolve('downloaded');
 }
 
@@ -187,12 +185,12 @@ function montarAccionesDocumento(holder,pdf,{phone='',email='',requestId='',mess
  const row=node('div',undefined,'pdf-actions');
  const save=node('button','Descargar PDF','secondary');save.type='button';
  save.addEventListener('click',()=>{descargarDocumento(pdf.blob,pdf.filename);notice('PDF descargado. Puedes guardarlo o adjuntarlo a WhatsApp o correo.');});
- const share=node('button','Compartir por WhatsApp','pdf-share');share.type='button';
+ const share=node('button','Descargar copia (piloto)','pdf-share');share.type='button';
  share.addEventListener('click',()=>{
   try{
    const result=compartirDocumento({blob:pdf.blob,filename:pdf.filename,title:pdf.title,message,phone});
    Promise.resolve(result).then((out)=>{
-    notice(out==='downloaded'?'PDF descargado. Adjunta el archivo en el chat que se abrió.':'Elige WhatsApp y el destinatario para compartir el documento.');
+    notice(out==='downloaded'?'PDF descargado. Piloto: no enviar fuera del entorno.':'Elige WhatsApp y el destinatario para compartir el documento.');
    }).catch(error=>{if(error?.name!=='AbortError')notice('No se pudo compartir: '+(error?.message||'revisa los permisos del navegador'));});
   }catch(error){notice('No se pudo compartir: '+error.message);}
  });
@@ -230,7 +228,11 @@ function montarAccionesDocumento(holder,pdf,{phone='',email='',requestId='',mess
      try{const result=await emailManual(pdf,email,message);
        if(result==='downloaded')notice('Descargamos el PDF y abrimos tu correo: debes adjuntar el archivo y presionar Enviar.');
      }catch(e){if(e?.name!=='AbortError')notice('No pudimos compartir el archivo: '+e.message);}
-    }else{attemptId=crypto.randomUUID();notice('No se pudo enviar el correo: '+error.message);}
+    }else{
+     // For unknown delivery status preserve the same key. The database also blocks another pending delivery of this type.
+     if(error.retry_new_attempt===true)attemptId=crypto.randomUUID();
+     notice((error.delivery_unknown?'Estado de correo por confirmar: ':'No se pudo enviar el correo: ')+error.message);
+    }
    }finally{mail.disabled=false;}
   });
   row.append(mail);
@@ -444,11 +446,11 @@ let sessionVersion=0;async function sessionChanged(session){const version=++sess
  showTab(isStaff?'staff':'mine');if(!isStaff)claimApprovedQuote(session);}
 if(!configured){$('setup').hidden=false;$('auth').hidden=true;if(cloudPreview)$('setup').replaceChildren(node('h2','Vista de prueba sin conexión'),node('p','Esta vista no permite iniciar sesión ni registrar información real. Usa demo.html para un recorrido ficticio.'));}else{db.auth.getSession().then(({data})=>sessionChanged(data.session));db.auth.onAuthStateChange((event,session)=>{sessionChanged(session);if(event==='PASSWORD_RECOVERY'){$('auth').hidden=false;$('newPasswordForm').hidden=false;notice('Escribe tu nueva contraseña.');}});}
 $('authForm').addEventListener('submit',async e=>{e.preventDefault();if(!db)return;const f=new FormData(e.target);const {error}=await db.auth.signInWithPassword({email:String(f.get('email')),password:String(f.get('password'))});notice(error?`No se pudo ingresar: ${error.message}`:'Sesión iniciada');});
-$('signup').addEventListener('click',async()=>{const f=new FormData($('authForm'));const email=String(f.get('email')||'');const password=String(f.get('password')||'');if(!email||password.length<8)return notice('Ingresa un correo y una contraseña de al menos 8 caracteres.');const claim=sessionStorage.getItem(guestClaimStore);const options=claim?{emailRedirectTo:location.origin+'/app-real.html?claim='+encodeURIComponent(claim)}:undefined;const {error}=await db.auth.signUp({email,password,options});notice(error?error.message:'Revisa tu correo para verificar la cuenta, si la confirmación está habilitada.');});
-$('reset').addEventListener('click',async()=>{const email=String(new FormData($('authForm')).get('email')||'');if(!email)return notice('Escribe tu correo primero.');const {error}=await db.auth.resetPasswordForEmail(email,{redirectTo:location.origin+location.pathname});notice(error?error.message:'Si existe una cuenta, recibirás un correo con instrucciones.');});
+$('signup').addEventListener('click',async()=>{const f=new FormData($('authForm'));const email=String(f.get('email')||'');const password=String(f.get('password')||'');if(!email||password.length<8)return notice('Ingresa un correo y una contraseña de al menos 8 caracteres.');const claim=sessionStorage.getItem(guestClaimStore);const options={emailRedirectTo:pilotAuthCallback(location,claim||null)};const {error}=await db.auth.signUp({email,password,options});notice(error?error.message:'Revisa tu correo para verificar la cuenta, si la confirmación está habilitada.');});
+$('reset').addEventListener('click',async()=>{const email=String(new FormData($('authForm')).get('email')||'');if(!email)return notice('Escribe tu correo primero.');const {error}=await db.auth.resetPasswordForEmail(email,{redirectTo:pilotAuthCallback(location)});notice(error?error.message:'Si existe una cuenta, recibirás un correo con instrucciones.');});
 $('newPasswordForm').addEventListener('submit',async e=>{e.preventDefault();const password=String(new FormData(e.target).get('new_password')||'');if(password.length<10)return notice('La contraseña debe tener al menos 10 caracteres.');const {error}=await db.auth.updateUser({password});if(error)return notice('No se pudo actualizar: '+error.message);$('newPasswordForm').hidden=true;notice('Contraseña actualizada.');});
 $('logout').addEventListener('click',()=>db.auth.signOut());$('tabNew').addEventListener('click',()=>showTab('new'));$('tabMine').addEventListener('click',()=>showTab('mine'));$('tabStaff').addEventListener('click',()=>showTab('staff'));$('tabDashboard').addEventListener('click',()=>showTab('dashboard'));$('refreshDashboard').addEventListener('click',()=>loadDashboard());$('dashboardGoStaff').addEventListener('click',()=>showTab('staff'));$('refreshQueue').addEventListener('click',()=>loadStaff());
-if('serviceWorker' in navigator && location.protocol==='https:')navigator.serviceWorker.register('./sw.js').catch(()=>{});
+// No service worker in the isolated pilot: never reuse an old production cache.
 
 // Workflow data is staff-only. Customer decisions use restricted RPCs without internal costs.
 
@@ -458,6 +460,7 @@ let phoneIdempotencyKey=crypto.randomUUID();
 let lastPartSearchText='';
 let currentParts=[];
 async function callStaffFunction(slug,payload){
+ if(!configured||slug==='tato-parts-search')throw Error('Operación no disponible en piloto local');
  if(!isStaff||!currentUser)throw Error('Necesitas una sesión activa del taller.');
  const {data:{session},error}=await db.auth.getSession();
  if(error||!session?.access_token)throw Error('Inicia sesión de nuevo.');
@@ -539,6 +542,7 @@ $('partsSearch').addEventListener('click',async()=>{
  if(query.length<3)return notice('Indica el repuesto, código OEM o modelo a buscar.');
  lastPartSearchText=query;
  const btn=$('partsSearch'),list=$('partsSearchResults');
+ if(configured){list.textContent='Piloto local: búsqueda externa deshabilitada.';return;}
  btn.disabled=true;list.replaceChildren(node('p','Buscando repuestos en Mercado Libre Chile…'));
  setMLLink(mlSearchUrl(query));
  try{
