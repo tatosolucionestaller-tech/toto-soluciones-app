@@ -1,0 +1,6 @@
+# Integración V33 · rama exclusivamente de pruebas
+**NO fusionar con main ni publicar como versión operativa.** Une los cambios industriales y de correo de los PR #6 y #5. La entrada y el panel sólo aceptan el origen http://127.0.0.1:4173, API http://127.0.0.1:54321 y clave anon local. El archivo config.js se conserva sin clave. Las vistas previas y dominios públicos no pueden enviar solicitudes, presupuestos ni autenticar usuarios. Ninguna clave de servicio en frontend.
+ 
+La confirmación/recuperación de Auth usa /app-real.html: conserva sólo el código de vinculación válido en la confirmación y ningún código en el restablecimiento. PDF descargable; compartir externo y búsqueda de repuestos externa deshabilitados en el piloto. El entorno local debe suministrar la estructura completa y las funciones de prueba por un canal privado, no por este repositorio.
+ 
+Pruebas automatizadas: node --test workflow.test.mjs tests/static-integrity.test.mjs tests/pilot-policy.test.mjs; mocks Edge; ACL/RPC SQL PGlite. No prueban el servidor Auth, Storage ni el correo real. El próximo paso es ejecutar el entorno local con cuentas ficticias y comprobar accesos cruzados, reprogramación y doble operación, confirmación y recuperación, expediente PDF privado y visible, y caja. No crear recursos de pago ni activar proveedores reales.

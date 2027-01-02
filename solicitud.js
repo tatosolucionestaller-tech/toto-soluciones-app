@@ -1,9 +1,11 @@
+import {pilotConnectionAllowed,pilotAuthCallback,restrictPilotLinks} from './pilot-policy.mjs';
 import {chileLocalToIso} from './workflow-utils.mjs';
 import {SUPABASE_URL,SUPABASE_PUBLISHABLE_KEY} from './config.js';
 const $=id=>document.getElementById(id);
 const KEY='tato_express_key_v18',RECEIPT='tato_express_receipt_v18';
 const api=SUPABASE_URL.replace(/\/$/,'')+'/functions/v1/express-intake';
-const cloudPreview=globalThis.location?.hostname?.endsWith('.tato-soluciones.pages.dev')??false;
+const cloudPreview=!pilotConnectionAllowed(globalThis.location,SUPABASE_URL,SUPABASE_PUBLISHABLE_KEY);
+restrictPilotLinks(document);
 const workshopPhone='56999346293';
 const hourAssets=new Set(['jet_ski','boat','sailboat','generator','large_engine']);
 const shortcutServiceAsset=new Map([['Mantención de equipos electrógenos','generator'],['Reparación y mantención de motores grandes','large_engine']]);
